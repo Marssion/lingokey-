@@ -8,5 +8,6 @@ coverage/
 !.env.example
 macos/.build/
 macos/.pkg-work/
+macos/.dmg-work/
 macos/LingoKey.app/
 macos/dist/

@@ -1,4 +1,4 @@
-name: Build & Release macOS PKG
+name: Build & Release macOS DMG
 
 on:
   push:
@@ -10,6 +10,10 @@ on:
         description: '发布版本号（例如 v1.0.0）'
         required: true
         default: 'v1.0.0'
+      notes:
+        description: '本次更新说明（可选，多条可用换行分隔；留空自动从提交记录生成）'
+        required: false
+        default: ''
       create_release:
         description: '同时创建/更新 GitHub Release'
         type: boolean
@@ -20,13 +24,15 @@ permissions:
   contents: write
 
 jobs:
-  build-macos-pkg:
-    name: Build Universal macOS .pkg
+  build-macos-dmg:
+    name: Build Universal macOS .dmg
     runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release version
         id: meta
@@ -52,7 +58,7 @@ jobs:
           swift --version
           xcodebuild -version
 
-      - name: Import Apple Developer signing certificates (optional)
+      - name: Import Apple Developer signing certificate (optional)
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -73,40 +79,74 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
-      - name: Build LingoKey.app and .pkg installer
+      - name: Build Universal LingoKey.app & drag-to-Applications .dmg
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           APPLE_DEVELOPER_ID_APP: ${{ secrets.APPLE_DEVELOPER_ID_APP }}
-          APPLE_DEVELOPER_ID_INSTALLER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
         run: |
-          chmod +x macos/build_pkg.sh
-          bash macos/build_pkg.sh
+          chmod +x macos/build_dmg.sh
+          bash macos/build_dmg.sh
 
-      - name: Notarize .pkg (optional)
+      - name: Notarize .dmg (optional)
         env:
-          APPLE_DEVELOPER_ID_INSTALLER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
+          APPLE_DEVELOPER_ID_APP: ${{ secrets.APPLE_DEVELOPER_ID_APP }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -z "$APPLE_DEVELOPER_ID_INSTALLER" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+          if [ -z "$APPLE_DEVELOPER_ID_APP" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
             echo "Apple notarization credentials not configured, skipping notarization."
             exit 0
           fi
-          PKG_FILE="$(ls macos/dist/*.pkg | head -n 1)"
-          xcrun notarytool submit "$PKG_FILE" \
+          DMG_FILE="$(ls macos/dist/*.dmg | head -n 1)"
+          xcrun notarytool submit "$DMG_FILE" \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_SPECIFIC_PASSWORD" \
             --team-id "$APPLE_TEAM_ID" \
             --wait
-          xcrun stapler staple "$PKG_FILE"
+          xcrun stapler staple "$DMG_FILE"
+
+      - name: Auto-update README.md, CHANGELOG.md & Release Notes
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+        run: |
+          python3 scripts/update_release_docs.py
+
+      - name: Commit & push updated README.md and CHANGELOG.md
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          cp README.md "$RUNNER_TEMP/README.updated.md"
+          cp CHANGELOG.md "$RUNNER_TEMP/CHANGELOG.updated.md"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin "$DEFAULT_BRANCH"
+          git checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+
+          cp "$RUNNER_TEMP/README.updated.md" README.md
+          cp "$RUNNER_TEMP/CHANGELOG.updated.md" CHANGELOG.md
+
+          if ! git diff --quiet README.md CHANGELOG.md; then
+            git add README.md CHANGELOG.md
+            git commit -m "docs(release): update README & CHANGELOG for ${RELEASE_TAG} [skip ci]"
+            git push origin "HEAD:${DEFAULT_BRANCH}" || echo "::warning::Could not push docs to ${DEFAULT_BRANCH} (check branch protection rules)."
+          else
+            echo "README.md and CHANGELOG.md already up to date."
+          fi
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: LingoKey-${{ steps.meta.outputs.version }}-macOS
           path: |
-            macos/dist/*.pkg
+            macos/dist/*.dmg
             macos/dist/*.zip
             macos/dist/SHA256SUMS.txt
           retention-days: 30
@@ -119,16 +159,8 @@ jobs:
           name: LingoKey ${{ steps.meta.outputs.tag }} (macOS)
           draft: false
           prerelease: false
-          generate_release_notes: true
-          body: |
-            ## LingoKey ${{ steps.meta.outputs.tag }} for macOS (Apple Silicon & Intel Universal)
-
-            ### 安装步骤
-            1. 下载下方 **`LingoKey-${{ steps.meta.outputs.version }}-macOS-Universal.pkg`** 并双击安装到 `/Applications/LingoKey.app`。
-            2. 若未配置 Apple 开发者签名，首次打开 `.pkg` 时请 **右键点击 `.pkg` → 选择「打开」**（或在「系统设置 → 隐私与安全性」点击「仍要打开」）。
-            3. 启动 `LingoKey.app` 后，前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **LingoKey**（覆盖升级后建议先取消再重新勾选一次）。
-            4. 点击顶部菜单栏 `LK` → **偏好设置与模型 / Ollama 配置…** 即可配置本地 Ollama 或云端大模型。
+          body_path: macos/dist/RELEASE_NOTES.md
           files: |
-            macos/dist/*.pkg
+            macos/dist/*.dmg
             macos/dist/*.zip
             macos/dist/SHA256SUMS.txt

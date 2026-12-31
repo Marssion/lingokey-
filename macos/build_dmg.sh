@@ -1,12 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-# Build LingoKey.app (Universal arm64 + x86_64) and wrap into a macOS .pkg installer.
+# Build LingoKey.app (Universal arm64 + x86_64) and package into a drag-to-Applications .dmg.
 # Usage:
-#   VERSION=1.0.0 bash macos/build_pkg.sh
+#   VERSION=1.0.0 bash macos/build_dmg.sh
 # Optional signing environment variables:
-#   APPLE_DEVELOPER_ID_APP        (e.g. "Developer ID Application: Name (TEAMID)")
-#   APPLE_DEVELOPER_ID_INSTALLER  (e.g. "Developer ID Installer: Name (TEAMID)")
+#   APPLE_DEVELOPER_ID_APP (e.g. "Developer ID Application: Name (TEAMID)")
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -16,11 +15,12 @@ CLEAN_VERSION="${RAW_VERSION#v}"
 BUNDLE_ID="com.lingokey.mac.overlay"
 APP_NAME="LingoKey"
 EXEC_NAME="LingoKeyMac"
+VOL_NAME="LingoKey"
 DIST_DIR="$SCRIPT_DIR/dist"
-WORK_DIR="$SCRIPT_DIR/.pkg-work"
+WORK_DIR="$SCRIPT_DIR/.dmg-work"
 
 rm -rf "$DIST_DIR" "$WORK_DIR"
-mkdir -p "$DIST_DIR" "$WORK_DIR/payload" "$WORK_DIR/scripts"
+mkdir -p "$DIST_DIR" "$WORK_DIR/stage"
 
 echo "==> Building ${APP_NAME} v${CLEAN_VERSION} (Universal: arm64 + x86_64)..."
 
@@ -57,28 +57,20 @@ X86_64_BIN="$(build_slice x86_64)"
 echo "==> Merging arm64 + x86_64 slices with lipo..."
 lipo -create "$ARM64_BIN" "$X86_64_BIN" -output "$UNIVERSAL_BIN"
 
-BIN_PATH="$UNIVERSAL_BIN"
-FINAL_ARCHS="$(lipo -archs "$BIN_PATH")"
+FINAL_ARCHS="$(lipo -archs "$UNIVERSAL_BIN")"
 echo "==> Universal binary architecture info:"
-lipo -info "$BIN_PATH"
-file "$BIN_PATH"
+lipo -info "$UNIVERSAL_BIN"
+file "$UNIVERSAL_BIN"
 
 if [[ "$FINAL_ARCHS" != *"arm64"* ]] || [[ "$FINAL_ARCHS" != *"x86_64"* ]]; then
   echo "Error: final binary is not Universal (found architectures: ${FINAL_ARCHS})" >&2
   exit 1
 fi
 
-APP_BUNDLE="$WORK_DIR/payload/${APP_NAME}.app"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$WORK_DIR/resources"
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
+APP_BUNDLE="$WORK_DIR/stage/${APP_NAME}.app"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+cp "$UNIVERSAL_BIN" "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
-
-# Double-check binary inside .app bundle before signing
-BUNDLED_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}")"
-if [[ "$BUNDLED_ARCHS" != *"arm64"* ]] || [[ "$BUNDLED_ARCHS" != *"x86_64"* ]]; then
-  echo "Error: bundled binary missing architecture (${BUNDLED_ARCHS})" >&2
-  exit 1
-fi
 
 ICON_SOURCE="$SCRIPT_DIR/Assets/AppIcon.png"
 if [ -f "$ICON_SOURCE" ]; then
@@ -96,7 +88,6 @@ if [ -f "$ICON_SOURCE" ]; then
   sips -z 512 512   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
   sips -z 1024 1024 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
   iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-  sips -z 160 160   "$ICON_SOURCE" --out "$WORK_DIR/resources/installer-logo.png" >/dev/null
 fi
 
 cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
@@ -113,9 +104,7 @@ cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
     <key>CFBundleExecutable</key>
     <string>${EXEC_NAME}</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>CFBundleIconName</key>
-    <string>AppIcon</string>
+    <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -139,6 +128,7 @@ cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
 </plist>
 PLIST
 
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
 touch "$APP_BUNDLE"
 
 echo "==> Code signing ${APP_NAME}.app..."
@@ -148,79 +138,99 @@ else
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
 
-# Preinstall script: cleanly terminate any running LingoKeyMac before upgrading
-cat <<'PREINSTALL' > "$WORK_DIR/scripts/preinstall"
-#!/bin/bash
-pkill -x LingoKeyMac 2>/dev/null || true
-exit 0
-PREINSTALL
-chmod +x "$WORK_DIR/scripts/preinstall"
+echo "==> Verifying bundle signature & Mach-O headers..."
+codesign --verify --deep --strict "$APP_BUNDLE"
+otool -hv "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
 
-# Postinstall script: clear quarantine attribute on /Applications/LingoKey.app and refresh Finder/LaunchServices cache
-cat <<'POSTINSTALL' > "$WORK_DIR/scripts/postinstall"
-#!/bin/bash
-xattr -dr com.apple.quarantine "/Applications/LingoKey.app" 2>/dev/null || true
-touch "/Applications/LingoKey.app" 2>/dev/null || true
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/LingoKey.app" 2>/dev/null || true
-exit 0
-POSTINSTALL
-chmod +x "$WORK_DIR/scripts/postinstall"
+# Create drag-to-Applications symlink inside DMG staging folder
+ln -s /Applications "$WORK_DIR/stage/Applications"
+if [ -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]; then
+  cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$WORK_DIR/stage/.VolumeIcon.icns"
+fi
 
-COMPONENT_PKG="$WORK_DIR/${APP_NAME}-component.pkg"
-FINAL_PKG="$DIST_DIR/${APP_NAME}-${CLEAN_VERSION}-macOS-${ARCH_LABEL}.pkg"
+RW_DMG="$WORK_DIR/${APP_NAME}-rw.dmg"
+FINAL_DMG="$DIST_DIR/${APP_NAME}-${CLEAN_VERSION}-macOS-${ARCH_LABEL}.dmg"
 FINAL_ZIP="$DIST_DIR/${APP_NAME}-${CLEAN_VERSION}-macOS-${ARCH_LABEL}.zip"
 
-echo "==> Building component package..."
-pkgbuild \
-  --root "$WORK_DIR/payload" \
-  --identifier "$BUNDLE_ID" \
-  --version "$CLEAN_VERSION" \
-  --install-location "/Applications" \
-  --scripts "$WORK_DIR/scripts" \
-  "$COMPONENT_PKG"
+echo "==> Creating drag-to-Applications DMG..."
+hdiutil create \
+  -srcfolder "$WORK_DIR/stage" \
+  -volname "$VOL_NAME" \
+  -fs HFS+ \
+  -fsargs "-c c=64,a=16,e=16" \
+  -format UDRW \
+  -ov \
+  "$RW_DMG"
 
-BG_XML=""
-if [ -f "$WORK_DIR/resources/installer-logo.png" ]; then
-  BG_XML='    <background file="installer-logo.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
-    <background-darkAqua file="installer-logo.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>'
+# Mount RW image briefly to mark custom volume icon & apply Finder icon layout when GUI is available
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
+DEV_NODE="$(echo "$ATTACH_OUT" | awk '/\/dev\// {print $1; exit}')"
+MOUNT_DIR="$(echo "$ATTACH_OUT" | sed -n 's/.*\(\/Volumes\/.*\)$/\1/p' | tail -n 1)"
+
+if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+  if command -v SetFile >/dev/null 2>&1 && [ -f "$MOUNT_DIR/.VolumeIcon.icns" ]; then
+    SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" || true
+    SetFile -a C "$MOUNT_DIR" || true
+  fi
+
+  # Best-effort Finder window layout (skipped gracefully on headless CI without Finder GUI)
+  if [ -z "${CI:-}" ] && osascript -e 'tell application "System Events" to (name of processes) contains "Finder"' 2>/dev/null | grep -qi true; then
+    osascript <<APPLESCRIPT 2>/dev/null || true
+tell application "Finder"
+  tell disk "${VOL_NAME}"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {260, 180, 800, 520}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 108
+    set position of item "${APP_NAME}.app" of container window to {155, 165}
+    set position of item "Applications" of container window to {385, 165}
+    close
+    open
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+APPLESCRIPT
+  fi
 fi
 
-cat <<DISTXML > "$WORK_DIR/distribution.xml"
-<?xml version="1.0" encoding="utf-8"?>
-<installer-gui-script minSpecVersion="2">
-    <title>${APP_NAME} ${CLEAN_VERSION}</title>
-    <organization>${BUNDLE_ID}</organization>
-${BG_XML}
-    <domains enable_localSystem="true"/>
-    <options customize="never" require-scripts="true" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
-    <volume-check>
-        <allowed-os-versions>
-            <os-version min="13.0"/>
-        </allowed-os-versions>
-    </volume-check>
-    <choices-outline>
-        <line choice="default">
-            <line choice="${BUNDLE_ID}"/>
-        </line>
-    </choices-outline>
-    <choice id="default"/>
-    <choice id="${BUNDLE_ID}" visible="false">
-        <pkg-ref id="${BUNDLE_ID}"/>
-    </choice>
-    <pkg-ref id="${BUNDLE_ID}" version="${CLEAN_VERSION}" onConclusion="none">${APP_NAME}-component.pkg</pkg-ref>
-</installer-gui-script>
-DISTXML
+sync
+hdiutil detach "$DEV_NODE" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet
 
-echo "==> Building final installer .pkg..."
-PRODUCTBUILD_ARGS=(
-  --distribution "$WORK_DIR/distribution.xml"
-  --resources "$WORK_DIR/resources"
-  --package-path "$WORK_DIR"
-)
-if [ -n "${APPLE_DEVELOPER_ID_INSTALLER:-}" ]; then
-  PRODUCTBUILD_ARGS+=(--sign "$APPLE_DEVELOPER_ID_INSTALLER")
+echo "==> Compressing final DMG (UDZO)..."
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$FINAL_DMG"
+
+if [ -n "${APPLE_DEVELOPER_ID_APP:-}" ]; then
+  echo "==> Code signing final DMG..."
+  codesign --force --timestamp --sign "$APPLE_DEVELOPER_ID_APP" "$FINAL_DMG"
 fi
-productbuild "${PRODUCTBUILD_ARGS[@]}" "$FINAL_PKG"
+
+echo "==> Verifying final DMG contents & dual-architecture binary..."
+VERIFY_MNT="$WORK_DIR/verify-mnt"
+mkdir -p "$VERIFY_MNT"
+VERIFY_OUT="$(hdiutil attach -readonly -nobrowse -noverify -mountpoint "$VERIFY_MNT" "$FINAL_DMG")"
+VERIFY_DEV="$(echo "$VERIFY_OUT" | awk '/\/dev\// {print $1; exit}')"
+
+DMG_BIN="$VERIFY_MNT/${APP_NAME}.app/Contents/MacOS/${EXEC_NAME}"
+DMG_ICON="$VERIFY_MNT/${APP_NAME}.app/Contents/Resources/AppIcon.icns"
+if [ ! -f "$DMG_BIN" ] || [ ! -f "$DMG_ICON" ] || [ ! -L "$VERIFY_MNT/Applications" ]; then
+  hdiutil detach "$VERIFY_DEV" -force -quiet || true
+  echo "Error: DMG verification failed (missing binary, AppIcon.icns, or Applications symlink)" >&2
+  exit 1
+fi
+DMG_ARCHS="$(lipo -archs "$DMG_BIN")"
+echo "==> Verified DMG binary architectures: ${DMG_ARCHS}"
+hdiutil detach "$VERIFY_DEV" -quiet || hdiutil detach "$VERIFY_MNT" -force -quiet
+
+if [[ "$DMG_ARCHS" != *"arm64"* ]] || [[ "$DMG_ARCHS" != *"x86_64"* ]]; then
+  echo "Error: DMG binary is missing arm64 or x86_64 (${DMG_ARCHS})" >&2
+  exit 1
+fi
 
 echo "==> Creating backup .zip archive..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$FINAL_ZIP"
@@ -228,7 +238,7 @@ ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$FINAL_ZIP"
 echo "==> Generating SHA256SUMS.txt..."
 (
   cd "$DIST_DIR"
-  shasum -a 256 "$(basename "$FINAL_PKG")" "$(basename "$FINAL_ZIP")" > SHA256SUMS.txt
+  shasum -a 256 "$(basename "$FINAL_DMG")" "$(basename "$FINAL_ZIP")" > SHA256SUMS.txt
 )
 
 rm -rf "$WORK_DIR"
