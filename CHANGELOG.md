@@ -3,6 +3,10 @@
 本文件会在每次通过 GitHub Actions 打包发布新版本时自动更新。
 
 <!-- AUTO_CHANGELOG_START -->
+## [v1.1.1] - 2026-12-31
+
+- feat(release): migrate macOS release pipeline from PKG to DMG installer
+
 ## [v1.0.0] - 2026-12-30
 
 - 新增四步首次启动欢迎引导向导（选择辅助语言、使用方法、实时检测辅助功能权限、配置大模型 Key / Ollama）

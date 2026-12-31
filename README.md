@@ -13,10 +13,10 @@
 </p>
 
 <!-- LATEST_RELEASE_START -->
-> **最新版本：`v1.0.0`**（发布日期：2026-12-30）· 支持 Apple Silicon & Intel（macOS 13+）
+> **最新版本：`v1.1.1`**（发布日期：2026-12-31）· 支持 Apple Silicon & Intel（macOS 13+）
 >
-> - 前往本仓库右侧 **Releases** 下载 `LingoKey-1.0.0-macOS-Universal.dmg`，双击后拖入 `Applications` 即可使用。
-> - 本次更新亮点：新增四步首次启动欢迎向导、中英双语辅助模式一键切换、通用 `.dmg` 拖拽安装与极速无思考模式。
+> - 下载最新版：**[LingoKey-1.1.1-macOS-Universal.dmg](https://github.com/Marssion/lingokey-/releases/download/v1.1.1/LingoKey-1.1.1-macOS-Universal.dmg)**（双击后拖入 `Applications` 即可使用）
+> - 本次更新：feat(release): migrate macOS release pipeline from PKG to DMG installer
 > - [查看完整更新日志 (CHANGELOG.md)](./CHANGELOG.md)
 <!-- LATEST_RELEASE_END -->
 
