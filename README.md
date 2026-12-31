@@ -5,112 +5,69 @@
 <h1 align="center">LingoKey</h1>
 
 <p align="center">
-  <strong>macOS 全局双语实时写作与口语助手 · Bilingual Real-Time Writing &amp; Learning Assistant for macOS</strong>
+  <strong>macOS 全局双语实时写作与口语助手 · Real-Time Bilingual Writing Assistant for macOS</strong>
 </p>
 
 <p align="center">
-  英文辅助版（学英语） / 中文辅助版（Learn Chinese）一键切换 · 极速机翻保底 + 大模型流式润色 · 支持本地 Ollama 离线运行
+  英文辅助版（学英语） / 中文辅助版（Learn Chinese）一键切换 · 极速保底 + 大模型流式润色 · 支持本地 Ollama 离线运行
 </p>
 
 ---
 
-## 核心特性 / Highlights
+## 这是什么？ / What is LingoKey?
 
-- **双语学习模式二选一（Bilingual Learning Modes）**
-  - **英文辅助版（学英语，默认）**：在任意输入框打中文即给出「简洁直接 / 地道口语 / 职场专业」英文建议与中文表达要点；打英文自动做克制的语法纠错与地道润色。
-  - **中文辅助版（Learn Chinese）**：专为英文母语者学习中文设计——打英文实时生成「Direct / Colloquial / Formal」自然中文与英文 + 拼音要点；打中文自动检查语序、量词与翻译腔，并提供全英文卡片界面。
-  - 在偏好设置顶部或菜单栏按 `⌘L` 随时一键切换。
-- **零卡顿三阶段渐进生成（Progressive 3-Stage Pipeline）**
-  1. **极速保底（~150ms）**：并发机器翻译 / 本地规则先给出可用下限，网络波动或模型超时也能稳稳兜底。
-  2. **优先出「地道口语」**：大模型优先流式生成 1 条最自然的口语表达，首字即呈现。
-  3. **后台异步补充**：随后慢慢补齐「简洁直接 / 职场专业」其余风格，不阻塞打字节奏。
-- **可折叠「AI 思考 / 生成过程」实时流（Live AI Process Drawer）**
-  - 实时透出模型耗时、思考字数与流式输出，支持折叠/展开，随时掌握生成进度。
-- **默认关闭深度思考，提速 3 倍省 Token（Fast No-Thinking Mode）**
-  - 默认对星辰 TeleAI、通义 Qwen、本地 Ollama 等混合思考模型发送 `enable_thinking: false` / `think: false`（不支持的接口自动兼容回退），显著缩短等待时间并节省 Token；需要深度推理时可在设置中随时开启。
-- **Grammarly 风格无打扰角标（Unobtrusive Corner Badge）**
-  - 打字时仅在输入框角落亮起轻巧角标，悬停/点击或按 `⌥Space` 展开卡片；支持微信、飞书、Slack、浏览器、邮件、IDE 等绝大多数 macOS 应用。
-- **多模型与本地 Ollama 离线支持**
-  - 内置星辰 TeleAI、DeepSeek、通义千问、OpenAI、自定义 OpenAI 兼容接口，以及本机 **Ollama** 一键扫描已安装模型（零 API Key 离线运行）。
+**LingoKey** 是一款常驻 macOS 顶部菜单栏的轻量化双语写作助手。无论你在微信、飞书、Slack、邮件、浏览器还是代码编辑器里打字，它都能在不打断输入节奏的前提下，即时给出更地道自然的表达建议与简明学习要点，按一下 `Tab` 即可替换。
 
 ---
 
-## 安装与使用 / Installation (macOS)
+## 核心功能 / Features
 
-支持 **Apple Silicon (arm64)** 与 **Intel (x86_64)** 通用二进制（macOS 13+）。
+- **双语辅助模式二选一（Bilingual Modes）**
+  - **英文辅助版（学英语）**：输入中文，即时生成「简洁直接 / 地道口语 / 职场专业」三种风格英文与中文要点；输入英文，克制检查真实语法错误与中式表达，绝不过度改写。
+  - **中文辅助版（Learn Chinese）**：面向英文母语者学习中文——输入英文，实时提供「Direct / Colloquial / Formal」自然中文与英文 + 拼音讲解；输入中文，温和修正语序、量词与翻译腔，并提供全英文卡片界面。
+  - 可在偏好设置顶部或菜单栏快捷键 `⌘L` 随时切换。
+- **毫秒级保底 + 渐进流式润色**
+  - 停顿瞬间先由极速引擎给出保底译文，大模型优先流式输出最自然的「地道口语」，再异步补齐其余风格，告别干等转圈。
+  - 内置可折叠的 **AI 生成过程** 实时窗口，随时查看耗时与进度。
+  - 默认对支持关闭思考的模型（如星辰 TeleAI、Qwen、Ollama 等）开启极速无思考模式，响应更快、更省 Token，也可按需在设置中切换。
+- **Grammarly 风格轻巧角标**
+  - 打字时仅在输入框角落静默亮起角标，悬停、点击或按 `⌥Space` 展开卡片，不遮挡原文。
+- **自由选择云端模型或本地 Ollama**
+  - 支持本机 **Ollama** 零 API Key 离线运行（一键扫描本机模型），也支持星辰 TeleAI、DeepSeek、通义千问、OpenAI 及任意 OpenAI 兼容接口。
 
-1. 前往本仓库右侧 **Releases** 页面下载最新的 `LingoKey-x.x.x-macOS-Universal.pkg`。
-2. 双击安装至 `/Applications/LingoKey.app`。
-   > 若未配置 Apple 开发者签名，首次打开 `.pkg` 时请 **右键 `.pkg` → 选择「打开」**，或在「系统设置 → 隐私与安全性」点击「仍要打开」。
-3. 启动 `LingoKey.app`，前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **LingoKey**（覆盖升级后建议先取消再重新勾选一次）。
-4. 点击顶部菜单栏 **`LK`** → **偏好设置与模型 / Ollama 配置…**，选择辅助语言模式并配置云端模型或本机 Ollama。
+---
 
-### 常用快捷键 / Shortcuts
+## 下载与安装 / Download & Install
 
-| 快捷键 | 功能 |
+支持 **macOS 13+**（Apple Silicon 与 Intel 通用安装包）。
+
+1. 点击本页面右侧的 **Releases**，下载最新版本的 **`LingoKey-x.x.x-macOS-Universal.pkg`**。
+2. 双击 `.pkg` 完成安装（应用会安装到 `/Applications/LingoKey.app`）。
+   > 如果 macOS 提示“无法验证开发者”，请 **右键点击 `.pkg` → 选择「打开」**，或在 **系统设置 → 隐私与安全性** 底部点击 **「仍要打开」**。
+3. 打开 **LingoKey**，按提示前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **LingoKey**（用于读取当前输入框并支持 `Tab` 一键替换；覆盖升级版本后建议先取消勾选再重新勾选一次）。
+4. 点击顶部菜单栏 **`LK`** → **偏好设置与模型 / Ollama 配置…**：
+   - 选择 **英文辅助版** 或 **中文辅助版**
+   - 填入你的云端模型 API Key，或切换到 **Ollama 本地** 零 Key 离线使用
+   - 点击 **测试当前连接** 确认连通后点击 **保存并生效**
+
+---
+
+## 常用快捷键 / Shortcuts
+
+| 快捷键 | 说明 |
 | --- | --- |
-| `⌥ Space` | 立即触发翻译 / 语法检查，或展开当前建议卡片 |
-| `Tab` | 采纳当前高亮建议并一键替换输入框文字 |
-| `←` / `→` | 在「简洁直接 / 地道口语 / 职场专业」卡片间切换 |
+| `⌥ Space` | 立即触发翻译 / 润色，或展开当前建议卡片 |
+| `Tab` | 采纳当前建议并直接替换输入框内容 |
+| `←` / `→` | 切换不同风格建议（简洁直接 / 地道口语 / 职场专业） |
 | `Esc` | 关闭当前悬浮卡片 |
-| `⌘ L` | 在菜单栏快速切换「英文辅助版 / 中文辅助版」 |
+| `⌘ L` | 快速切换「英文辅助版 / 中文辅助版」 |
 
 ---
 
-## 本地构建与自动发布 `.pkg` / Build & Release
+## 隐私说明 / Privacy
 
-### 1. 本地源码构建（macOS）
-
-```bash
-# 从源码模板同步生成 macos/ 目录（修改 src/data/presets.ts 后执行）
-npm run export:macos
-
-# 打包 Universal LingoKey.app 与 .pkg 安装包（产物位于 macos/dist/）
-VERSION=1.0.0 bash macos/build_pkg.sh
-```
-
-### 2. GitHub Actions 自动打包并发布 Release
-
-项目已配置 `.github/workflows/release-macos-pkg.yml`，支持两种触发方式：
-
-- **方式 A（推送版本号标签，推荐）**：
-  ```bash
-  git tag v1.0.0
-  git push origin v1.0.0
-  ```
-- **方式 B（手动触发）**：打开 GitHub 仓库 → **Actions** → **Build & Release macOS PKG** → 点击 **Run workflow** 并输入版本号（如 `v1.0.0`）。
-
-构建完成后会自动在 **Releases** 发布 `LingoKey-<version>-macOS-Universal.pkg`、`LingoKey-<version>-macOS-Universal.zip` 及 `SHA256SUMS.txt`。
-
-<details>
-<summary>可选：配置 Apple Developer 签名与公证（GitHub Secrets）</summary>
-
-如需消除首次安装时的 Gatekeeper 提示，可在仓库 **Settings → Secrets and variables → Actions** 中添加以下 Secrets（不配置则自动使用 ad-hoc 签名）：
-
-- `APPLE_CERTIFICATE_BASE64`（`.p12` 证书的 Base64 编码）
-- `APPLE_CERTIFICATE_PASSWORD`
-- `APPLE_DEVELOPER_ID_APP`（如 `Developer ID Application: Your Name (TEAMID)`）
-- `APPLE_DEVELOPER_ID_INSTALLER`（如 `Developer ID Installer: Your Name (TEAMID)`）
-- `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`（用于自动公证）
-
-</details>
-
----
-
-## 目录结构 / Project Structure
-
-```text
-.
-├── macos/                       # 原生 macOS SwiftPM 工程与打包脚本
-│   ├── Package.swift
-│   ├── Assets/AppIcon.png       # 1024x1024 macOS 应用图标源图
-│   ├── Sources/                 # Swift 源码（输入监听、悬浮卡、流式 LLM、设置页）
-│   └── build_pkg.sh             # Universal .app & .pkg 一键构建脚本
-├── .github/workflows/
-│   └── release-macos-pkg.yml    # GitHub Actions 自动构建与 Release 工作流
-├── scripts/export-macos.ts      # 将模板源码同步导出到 macos/
-└── src/                         # Web 演示与 macOS 源码工作台
-```
+- LingoKey 仅在你输入停顿或主动按下 `⌥Space` 时处理当前输入框文本，不收集、不上传任何无关隐私或按键日志。
+- 若你选择 **Ollama 本地模式**，所有推理完全在你的 Mac 本机完成，数据不出设备。
 
 ## License
 
