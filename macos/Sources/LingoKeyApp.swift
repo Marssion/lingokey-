@@ -60,7 +60,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupEditMenuForSettings()
         setupMenuBar()
-        requestAccessibilityPermissionIfNeeded()
+        if config.hasCompletedOnboarding {
+            requestAccessibilityPermissionIfNeeded()
+        }
         setupGlobalShortcuts()
         setupFallbackMonitors()
         startPermissionWatcherIfNeeded()
@@ -81,6 +83,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         refreshMenuDiagnostics()
         let warmEngine = baselineEngine
         Task { await warmEngine.prewarm() }
+
+        if !config.hasCompletedOnboarding {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.openOnboardingWindow()
+            }
+        }
     }
 
     /// 让菜单栏应用打开可视化设置窗口时，输入框原生支持 ⌘C / ⌘V / ⌘X / ⌘A 快捷键
@@ -152,6 +160,10 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         let openSettings = NSMenuItem(title: "偏好设置与模型 / Ollama 配置...", action: #selector(openSettingsWindow), keyEquivalent: ",")
         openSettings.target = self
         menu.addItem(openSettings)
+
+        let welcomeItem = NSMenuItem(title: "打开欢迎引导（语言 / 权限 / 配置向导）...", action: #selector(openOnboardingWindow), keyEquivalent: "")
+        welcomeItem.target = self
+        menu.addItem(welcomeItem)
 
         let axItem = NSMenuItem(title: "打开辅助功能权限设置", action: #selector(openAccessibilitySettings), keyEquivalent: "")
         axItem.target = self
@@ -292,6 +304,21 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             initialConfig: config,
             onSave: { [weak self] updated in
                 self?.applyNewConfig(updated)
+            }
+        )
+    }
+
+    @objc private func openOnboardingWindow() {
+        OnboardingWindowController.shared.show(
+            initialConfig: config,
+            onComplete: { [weak self] updated in
+                guard let self else { return }
+                var finalConfig = updated
+                finalConfig.hasCompletedOnboarding = true
+                self.applyNewConfig(finalConfig)
+                self.setupGlobalShortcuts()
+                self.startPermissionWatcherIfNeeded()
+                self.refreshMenuDiagnostics()
             }
         )
     }

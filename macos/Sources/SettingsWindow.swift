@@ -90,6 +90,7 @@ enum LLMProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 struct LingoKeyConfig: Codable, Sendable, Equatable {
+    var hasCompletedOnboarding: Bool = false
     var languageMode: AssistantLanguageMode = .learnEnglish
     var enableFastBaseline: Bool = true
     var enableLLMRefine: Bool = true
@@ -107,6 +108,7 @@ struct LingoKeyConfig: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
         languageMode = try c.decodeIfPresent(AssistantLanguageMode.self, forKey: .languageMode) ?? .learnEnglish
         enableFastBaseline = try c.decodeIfPresent(Bool.self, forKey: .enableFastBaseline) ?? true
         enableLLMRefine = try c.decodeIfPresent(Bool.self, forKey: .enableLLMRefine) ?? true
