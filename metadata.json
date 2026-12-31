@@ -1,0 +1,6 @@
+{
+  "name": "LingoKey",
+  "description": "Mac 英语学习输入法：输入中文自动提示地道英文并支持快捷键一键上屏，输入英文实时检查语法并提供母语级修改建议。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

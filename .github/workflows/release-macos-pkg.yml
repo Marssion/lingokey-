@@ -1,0 +1,127 @@
+name: Build & Release macOS PKG
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（例如 v1.0.0）'
+        required: true
+        default: 'v1.0.0'
+      create_release:
+        description: '同时创建/更新 GitHub Release'
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-pkg:
+    name: Build Universal macOS .pkg
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          else
+            TAG="${{ inputs.version }}"
+            SHOULD_RELEASE="${{ inputs.create_release }}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Verify Swift & macOS toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Import Apple Developer signing certificates (optional)
+        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+      - name: Build LingoKey.app and .pkg installer
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          APPLE_DEVELOPER_ID_APP: ${{ secrets.APPLE_DEVELOPER_ID_APP }}
+          APPLE_DEVELOPER_ID_INSTALLER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
+        run: |
+          chmod +x macos/build_pkg.sh
+          bash macos/build_pkg.sh
+
+      - name: Notarize .pkg (optional)
+        if: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          PKG_FILE="$(ls macos/dist/*.pkg | head -n 1)"
+          xcrun notarytool submit "$PKG_FILE" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$PKG_FILE"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LingoKey-${{ steps.meta.outputs.version }}-macOS
+          path: |
+            macos/dist/*.pkg
+            macos/dist/*.zip
+            macos/dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LingoKey ${{ steps.meta.outputs.tag }} (macOS)
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## LingoKey ${{ steps.meta.outputs.tag }} for macOS (Apple Silicon & Intel Universal)
+
+            ### 安装步骤
+            1. 下载下方 **`LingoKey-${{ steps.meta.outputs.version }}-macOS-Universal.pkg`** 并双击安装到 `/Applications/LingoKey.app`。
+            2. 若未配置 Apple 开发者签名，首次打开 `.pkg` 时请 **右键点击 `.pkg` → 选择「打开」**（或在「系统设置 → 隐私与安全性」点击「仍要打开」）。
+            3. 启动 `LingoKey.app` 后，前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **LingoKey**（覆盖升级后建议先取消再重新勾选一次）。
+            4. 点击顶部菜单栏 `LK` → **偏好设置与模型 / Ollama 配置…** 即可配置本地 Ollama 或云端大模型。
+          files: |
+            macos/dist/*.pkg
+            macos/dist/*.zip
+            macos/dist/SHA256SUMS.txt

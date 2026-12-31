@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+macos/.build/
+macos/.pkg-work/
+macos/LingoKey.app/
+macos/dist/
