@@ -2,6 +2,34 @@ import Cocoa
 import SwiftUI
 import ApplicationServices
 
+enum AssistantLanguageMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case learnEnglish
+    case learnChinese
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .learnEnglish: return "英文辅助版（学英语）"
+        case .learnChinese: return "中文辅助版 (Learn Chinese)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .learnEnglish: return "输入中文 → 地道英文 · 输入英文 → 语法纠错"
+        case .learnChinese: return "Type English → Natural Chinese · Chinese Polish"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .learnEnglish: return "中 → EN"
+        case .learnChinese: return "EN → 中"
+        }
+    }
+}
+
 enum LLMProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case ollama
     case teleai
@@ -62,6 +90,7 @@ enum LLMProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 struct LingoKeyConfig: Codable, Sendable, Equatable {
+    var languageMode: AssistantLanguageMode = .learnEnglish
     var enableFastBaseline: Bool = true
     var enableLLMRefine: Bool = true
     var disableThinking: Bool = true
@@ -78,6 +107,7 @@ struct LingoKeyConfig: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        languageMode = try c.decodeIfPresent(AssistantLanguageMode.self, forKey: .languageMode) ?? .learnEnglish
         enableFastBaseline = try c.decodeIfPresent(Bool.self, forKey: .enableFastBaseline) ?? true
         enableLLMRefine = try c.decodeIfPresent(Bool.self, forKey: .enableLLMRefine) ?? true
         disableThinking = try c.decodeIfPresent(Bool.self, forKey: .disableThinking) ?? true
@@ -176,12 +206,12 @@ final class SettingsWindowController {
         }
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 655),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 705),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "LingoKey 偏好设置与模型配置"
+        win.title = "LingoKey 偏好设置与双语模式"
         win.isReleasedWhenClosed = false
         win.center()
         win.contentView = hosting
@@ -217,11 +247,16 @@ struct LingoKeySettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // 顶部标题与权限状态
-                    HStack {
+                    HStack(spacing: 12) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 42, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("LingoKey 英语助手设置")
+                            Text("LingoKey 双语助手设置")
                                 .font(.system(size: 18, weight: .semibold))
-                            Text("极速机器翻译保底 + 并行大模型深度润色，支持本机 Ollama 离线运行")
+                            Text("支持英文辅助版 / 中文辅助版一键切换，极速保底 + 大模型深度润色")
                                 .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                         }
@@ -238,6 +273,53 @@ struct LingoKeySettingsView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+                    }
+
+                    // 区块 0：辅助语言模式（英文辅助版 / 中文辅助版二选一）
+                    settingsCard(title: "辅助语言模式（二选一 · 菜单栏 ⌘L 也可随时切换）") {
+                        HStack(spacing: 10) {
+                            ForEach(AssistantLanguageMode.allCases) { mode in
+                                let selected = draft.languageMode == mode
+                                Button(action: { draft.languageMode = mode }) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 6) {
+                                            Text(mode.badge)
+                                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                                .foregroundColor(selected ? .white : brandGreen)
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2.5)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5)
+                                                        .fill(selected ? brandGreen : brandGreen.opacity(0.12))
+                                                )
+                                            Spacer()
+                                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(selected ? brandGreen : .secondary.opacity(0.45))
+                                        }
+                                        Text(mode.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text(mode.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(11)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .fill(selected ? brandGreen.opacity(0.09) : Color.primary.opacity(0.03))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9)
+                                                    .stroke(selected ? brandGreen : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 0.8)
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     // 区块 1：速度与交互策略
@@ -407,7 +489,7 @@ struct LingoKeySettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 560, height: 655)
+        .frame(width: 560, height: 705)
         .onAppear {
             if draft.provider == .ollama {
                 scanOllamaModels()
@@ -630,15 +712,20 @@ struct LingoKeySettingsView: View {
         let snapshotCfg = draft
         let client = LLMClient(config: snapshotCfg)
         let baseline = FastBaselineEngine()
+        let isZhMode = snapshotCfg.languageMode == .learnChinese
         Task { @MainActor in
             let t0 = Date()
-            let baseItems = await baseline.translateChineseBaseline("这个新版本反应特别快")
+            let baseItems = isZhMode
+                ? await baseline.translateEnglishToChineseBaseline("This new version responds super fast")
+                : await baseline.translateChineseBaseline("这个新版本反应特别快")
             let baseMs = Int(Date().timeIntervalSince(t0) * 1000)
             let baseSummary = baseItems.first.map { "极速保底 \(baseMs)ms（\($0.english)）" } ?? "极速保底未连通"
 
             let t1 = Date()
             do {
-                let items = try await client.translateChinese("太厉害了", contextBefore: "")
+                let items = isZhMode
+                    ? try await client.translateEnglishToChinese("That's awesome!", contextBefore: "")
+                    : try await client.translateChinese("太厉害了", contextBefore: "")
                 let ms = Int(Date().timeIntervalSince(t1) * 1000)
                 let sample = items.first?.english ?? "OK"
                 testSucceeded = true

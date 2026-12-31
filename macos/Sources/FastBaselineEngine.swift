@@ -213,18 +213,19 @@ final class FastBaselineEngine: @unchecked Sendable {
         return (resultStr, Array(reasons.prefix(2)))
     }
 
-    /// 极速中文机翻保底（实测国内直连可用）：并发竞速 有道移动翻译（国内 ~150ms 秒出，支持中英混排）/ Google clients5 / Google gtx / MyMemory，谁先返回纯净英文立刻上屏
+    /// 极速中文→英文机翻保底（实测国内直连可用）：并发竞速 有道移动翻译 / Google clients5 / Google gtx / MyMemory
     func translateChineseBaseline(_ text: String) async -> [BubbleCandidate] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hit = getCached(trimmed) {
-            return [BubbleCandidate(english: hit, styleLabel: "简洁直接", nuance: "极速机翻保底", whyPoints: ["机器翻译秒出保底，AI 正在优先生成「地道口语」"])]
+        let cacheKey = "zh2en:\(trimmed)"
+        if let hit = getCached(cacheKey) {
+            return [BubbleCandidate(english: hit, styleLabel: "简洁直接", nuance: "极速机翻保底", whyPoints: ["极速直译保底，可直接采纳或切换到右侧 AI 地道表达"])]
         }
 
         let translated: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask { await Self.fetchYoudaoMobile(trimmed) }
-            group.addTask { await Self.fetchGoogleClients5(trimmed) }
-            group.addTask { await Self.fetchGoogleGtx(trimmed) }
-            group.addTask { await Self.fetchMyMemory(trimmed) }
+            group.addTask { await Self.fetchYoudaoMobile(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchGoogleClients5(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchGoogleGtx(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchMyMemory(trimmed, toChinese: false) }
 
             var partialFallback: String?
             for await result in group {
@@ -246,8 +247,40 @@ final class FastBaselineEngine: @unchecked Sendable {
         }
 
         guard let eng = translated else { return [] }
-        setCached(trimmed, value: eng)
+        setCached(cacheKey, value: eng)
         return [BubbleCandidate(english: eng, styleLabel: "简洁直接", nuance: "机器翻译保底 · 可直接采纳", whyPoints: ["极速直译保底，可直接采纳或切换到右侧 AI 地道表达"])]
+    }
+
+    /// 极速英文→中文机翻保底（中文辅助版 / Learn Chinese）：并发竞速 有道移动翻译 / Google / MyMemory，~150ms 秒出
+    func translateEnglishToChineseBaseline(_ text: String) async -> [BubbleCandidate] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = "en2zh:\(trimmed)"
+        if let hit = getCached(cacheKey) {
+            return [BubbleCandidate(english: hit, styleLabel: "Direct", nuance: "Fast machine baseline", whyPoints: ["Instant baseline translation — switch to Colloquial for natural spoken Chinese."])]
+        }
+
+        let translated: String? = await withTaskGroup(of: String?.self) { group in
+            group.addTask { await Self.fetchYoudaoMobile(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchGoogleClients5(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchGoogleGtx(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchMyMemory(trimmed, toChinese: true) }
+
+            for await result in group {
+                guard let valid = result?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !valid.isEmpty,
+                      valid != trimmed,
+                      valid.range(of: "\\p{Han}", options: .regularExpression) != nil else {
+                    continue
+                }
+                group.cancelAll()
+                return valid
+            }
+            return nil
+        }
+
+        guard let zh = translated else { return [] }
+        setCached(cacheKey, value: zh)
+        return [BubbleCandidate(english: zh, styleLabel: "Direct", nuance: "Fast machine baseline", whyPoints: ["Instant baseline translation — switch to Colloquial for natural spoken Chinese."])]
     }
 
     private static func urlEncodeQuery(_ text: String) -> String? {
@@ -272,8 +305,8 @@ final class FastBaselineEngine: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 有道移动版翻译（国内机房直连 ~150ms，免 Key 免 Token，原生支持中英混排）
-    private static func fetchYoudaoMobile(_ text: String) async -> String? {
+    /// 有道移动版翻译（国内机房直连 ~150ms，免 Key 免 Token，支持中英互译）
+    private static func fetchYoudaoMobile(_ text: String, toChinese: Bool) async -> String? {
         guard let encoded = urlEncodeQuery(text),
               let url = URL(string: "https://m.youdao.com/translate") else {
             return nil
@@ -284,7 +317,8 @@ final class FastBaselineEngine: @unchecked Sendable {
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         req.setValue("https://m.youdao.com/translate", forHTTPHeaderField: "Referer")
-        req.httpBody = "inputtext=\(encoded)&type=AUTO".data(using: .utf8)
+        let typeParam = toChinese ? "EN2ZH_CN" : "AUTO"
+        req.httpBody = "inputtext=\(encoded)&type=\(typeParam)".data(using: .utf8)
 
         guard let (data, resp) = try? await fastSession.data(for: req),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -304,14 +338,15 @@ final class FastBaselineEngine: @unchecked Sendable {
         let parts = liMatches
             .map { decodeHTMLEntities((ulInner as NSString).substring(with: $0.range(at: 1))) }
             .filter { !$0.isEmpty }
-        let joined = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = parts.joined(separator: toChinese ? "" : " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
     }
 
     /// Google Chrome 扩展轻量通道（海外/代理环境下极快）
-    private static func fetchGoogleClients5(_ text: String) async -> String? {
+    private static func fetchGoogleClients5(_ text: String, toChinese: Bool) async -> String? {
+        let tl = toChinese ? "zh-CN" : "en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=en&q=\(encoded)") else {
+              let url = URL(string: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=\(tl)&q=\(encoded)") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -333,9 +368,10 @@ final class FastBaselineEngine: @unchecked Sendable {
         return nil
     }
 
-    private static func fetchMyMemory(_ text: String) async -> String? {
+    private static func fetchMyMemory(_ text: String, toChinese: Bool) async -> String? {
+        let pair = toChinese ? "en|zh-CN" : "zh-CN|en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://api.mymemory.translated.net/get?q=\(encoded)&langpair=zh-CN|en") else {
+              let url = URL(string: "https://api.mymemory.translated.net/get?q=\(encoded)&langpair=\(pair)") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -357,9 +393,10 @@ final class FastBaselineEngine: @unchecked Sendable {
         return out
     }
 
-    private static func fetchGoogleGtx(_ text: String) async -> String? {
+    private static func fetchGoogleGtx(_ text: String, toChinese: Bool) async -> String? {
+        let tl = toChinese ? "zh-CN" : "en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=\(encoded)") else {
+              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=\(tl)&dt=t&q=\(encoded)") else {
             return nil
         }
         var req = URLRequest(url: url)

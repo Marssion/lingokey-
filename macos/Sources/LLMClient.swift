@@ -45,14 +45,14 @@ final class LLMClient: @unchecked Sendable {
     }
 
     func getCachedResult(for text: String, isChinese: Bool) -> [BubbleCandidate]? {
-        let key = "\(isChinese ? "zh" : "en"):\(currentModelName):\(text)"
+        let key = "\(config.languageMode.rawValue):\(isChinese ? "zh" : "en"):\(currentModelName):\(text)"
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return cache[key]
     }
 
     func storeCachedResult(_ items: [BubbleCandidate], for text: String, isChinese: Bool) {
-        let key = "\(isChinese ? "zh" : "en"):\(currentModelName):\(text)"
+        let key = "\(config.languageMode.rawValue):\(isChinese ? "zh" : "en"):\(currentModelName):\(text)"
         setCached(key, value: items)
     }
 
@@ -95,96 +95,142 @@ final class LLMClient: @unchecked Sendable {
         return (decoded.models ?? []).map { $0.name }
     }
 
-    /// 阶段 1 极速单条流式请求：只生成「地道口语」+ 1 条简短学习要点；预留充足 max_tokens 防止思考型模型被截断，并支持从思考流兜底捞取译文
+    /// 阶段 1 极速单条流式请求：只生成「地道口语 / Colloquial」+ 1 条简短学习要点；预留充足 max_tokens 防止思考型模型被截断，并支持从思考流兜底捞取译文
     func streamColloquialTranslation(
         _ text: String,
         contextBefore: String,
+        targetChinese: Bool = false,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> BubbleCandidate {
-        let prompt = """
-        Translate the text (including Chinese-English mixed text) into 1 natural everyday spoken English expression (地道口语).
-        Give 1 short Chinese teaching point in whyPoints (12-26 chars, use 「」 instead of ASCII quotes).
-        Keep reasoning ultra-brief (at most 1-2 short sentences) and output ONLY compact valid JSON immediately:
-        {"english":"...","whyPoints":["核心地道短语或语法为什么这样用"]}
-        Context: "\(contextBefore.suffix(50))"
-        Text: "\(text)"
-        """
+        let prompt: String
+        let stageLabel: String
+        if targetChinese {
+            prompt = """
+            Translate the English (or mixed) text into 1 natural everyday spoken Simplified Chinese expression (Colloquial).
+            Give 1 short English learning note with Pinyin in whyPoints (10-24 words, use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"translation":"...","whyPoints":["Pinyin & why native Chinese speakers say it this way"]}
+            Context: "\(contextBefore.suffix(50))"
+            Text: "\(text)"
+            """
+            stageLabel = "Generating Colloquial Chinese"
+        } else {
+            prompt = """
+            Translate the text (including Chinese-English mixed text) into 1 natural everyday spoken English expression (地道口语).
+            Give 1 short Chinese teaching point in whyPoints (12-26 chars, use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief (at most 1-2 short sentences) and output ONLY compact valid JSON immediately:
+            {"english":"...","whyPoints":["核心地道短语或语法为什么这样用"]}
+            Context: "\(contextBefore.suffix(50))"
+            Text: "\(text)"
+            """
+            stageLabel = "优先生成「地道口语」"
+        }
+
         let res = try await streamChatCompletion(
             prompt: prompt,
             maxTokens: 1800,
-            stageLabel: "优先生成「地道口语」",
+            stageLabel: stageLabel,
             onProgress: onProgress
         )
         let raw = res.content
-        let cleaned = Self.extractJsonObject(from: raw, expectedKey: "english")
+        let primaryKey = targetChinese ? "translation" : "english"
+        let cleaned = Self.extractJsonObject(from: raw, expectedKey: raw.contains(primaryKey) ? primaryKey : "english")
         struct SingleResp: Decodable {
+            let translation: String?
             let english: String?
             let whyPoints: [String]?
             let nuance: String?
         }
 
+        let styleTag = targetChinese ? "Colloquial" : "地道口语"
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(SingleResp.self, from: data),
-           let eng = decoded.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !eng.isEmpty {
+           let out = (decoded.translation ?? decoded.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !out.isEmpty {
             let pts = (decoded.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            let note = pts.first ?? (decoded.nuance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "自然地道口语表达")
-            return BubbleCandidate(english: eng, styleLabel: "地道口语", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+            let defaultNote = targetChinese ? "Natural everyday spoken Chinese" : "自然地道口语表达"
+            let note = pts.first ?? (decoded.nuance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultNote)
+            return BubbleCandidate(english: out, styleLabel: styleTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
         }
 
-        if let first = Self.fallbackParseCandidates(from: raw).first {
+        if let first = Self.fallbackParseCandidates(from: raw, targetChinese: targetChinese).first {
+            let defaultNote = targetChinese ? "AI natural Chinese phrasing" : "AI 地道口语表达"
             return BubbleCandidate(
                 english: first.english,
-                styleLabel: "地道口语",
-                nuance: first.nuance.isEmpty ? "AI 地道口语译文" : first.nuance,
-                whyPoints: first.whyPoints.isEmpty ? ["AI 地道口语表达"] : first.whyPoints
+                styleLabel: styleTag,
+                nuance: first.nuance.isEmpty ? defaultNote : first.nuance,
+                whyPoints: first.whyPoints.isEmpty ? [defaultNote] : first.whyPoints
             )
         }
 
-        // 若思考型模型把 token 全耗在 reasoning_content 导致 content 为空，自动从思考流尾部捞取成型的英文引号译文
-        if let rescued = Self.rescueQuotedEnglish(from: res.reasoning).first {
+        // 若思考型模型把 token 全耗在 reasoning_content 导致 content 为空，自动从思考流尾部捞取成型的目标语言译文
+        let rescuedList = targetChinese
+            ? Self.rescueQuotedChinese(from: res.reasoning)
+            : Self.rescueQuotedEnglish(from: res.reasoning)
+        if let rescued = rescuedList.first {
             return BubbleCandidate(
                 english: rescued,
-                styleLabel: "地道口语",
-                nuance: "AI 思考草稿提取 · 地道口语",
-                whyPoints: ["模型思考过程较长，已自动提取最自然的口语表达"]
+                styleLabel: styleTag,
+                nuance: targetChinese ? "Extracted from AI draft · Colloquial" : "AI 思考草稿提取 · 地道口语",
+                whyPoints: [targetChinese ? "Extracted the most natural spoken Chinese candidate" : "模型思考过程较长，已自动提取最自然的口语表达"]
             )
         }
 
         let combined = (raw + " " + res.reasoning).lowercased()
         if raw.contains("抱歉") || raw.contains("无法") || raw.contains("敏感") || combined.contains("cannot assist") || combined.contains("i'm sorry") {
-            throw NSError(domain: "LingoKey", code: 451, userInfo: [NSLocalizedDescriptionKey: "触发模型安全过滤，可改用本地 Ollama"])
+            throw NSError(domain: "LingoKey", code: 451, userInfo: [NSLocalizedDescriptionKey: targetChinese ? "Blocked by model safety filter; try local Ollama" : "触发模型安全过滤，可改用本地 Ollama"])
         }
-        throw NSError(domain: "LingoKey", code: 422, userInfo: [NSLocalizedDescriptionKey: "模型返回格式异常，请重试或换轻量模型"])
+        throw NSError(domain: "LingoKey", code: 422, userInfo: [NSLocalizedDescriptionKey: targetChinese ? "Unexpected model format, please retry" : "模型返回格式异常，请重试或换轻量模型"])
     }
 
-    /// 阶段 2 后台异步补充：在地道口语已展示后，慢慢补充优化「简洁直接」与「职场专业」
+    /// 阶段 2 后台异步补充：在地道口语已展示后，慢慢补充优化「简洁直接 / Direct」与「职场专业 / Formal」
     func streamConciseAndProTranslations(
         _ text: String,
         colloquial: String,
         contextBefore: String,
+        targetChinese: Bool = false,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> (concise: BubbleCandidate?, pro: BubbleCandidate?) {
-        let prompt = """
-        Spoken version already generated: "\(colloquial)"
-        Now translate the original text into 2 distinct English styles (do not repeat the spoken version verbatim):
-        1) concise (简洁直接): ultra-short, punchy, direct
-        2) pro (职场专业): polite, polished, workplace-ready
-        Give 1 short Chinese note for each (use 「」 instead of ASCII quotes).
-        Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
-        {"concise":{"english":"...","whyPoints":["..."]},"pro":{"english":"...","whyPoints":["..."]}}
-        Context: "\(contextBefore.suffix(50))"
-        Text: "\(text)"
-        """
+        let prompt: String
+        let stageLabel: String
+        if targetChinese {
+            prompt = """
+            Spoken Chinese version already generated: "\(colloquial)"
+            Now translate the original text into 2 distinct Simplified Chinese styles (do not repeat the spoken version verbatim):
+            1) concise (Direct): short, clear, direct everyday Chinese
+            2) pro (Formal): polite, polished, workplace-ready Chinese
+            Give 1 short English note with Pinyin for each (use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"concise":{"translation":"...","whyPoints":["Pinyin & nuance"]},"pro":{"translation":"...","whyPoints":["Pinyin & nuance"]}}
+            Context: "\(contextBefore.suffix(50))"
+            Text: "\(text)"
+            """
+            stageLabel = "Adding Direct & Formal"
+        } else {
+            prompt = """
+            Spoken version already generated: "\(colloquial)"
+            Now translate the original text into 2 distinct English styles (do not repeat the spoken version verbatim):
+            1) concise (简洁直接): ultra-short, punchy, direct
+            2) pro (职场专业): polite, polished, workplace-ready
+            Give 1 short Chinese note for each (use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"concise":{"english":"...","whyPoints":["..."]},"pro":{"english":"...","whyPoints":["..."]}}
+            Context: "\(contextBefore.suffix(50))"
+            Text: "\(text)"
+            """
+            stageLabel = "后台补充「简洁/职场」"
+        }
+
         let res = try await streamChatCompletion(
             prompt: prompt,
             maxTokens: 2200,
-            stageLabel: "后台补充「简洁/职场」",
+            stageLabel: stageLabel,
             onProgress: onProgress
         )
         let raw = res.content
         let cleaned = Self.extractJsonObject(from: raw, expectedKey: "concise")
         struct Item: Decodable {
+            let translation: String?
             let english: String?
             let whyPoints: [String]?
             let nuance: String?
@@ -194,6 +240,8 @@ final class LLMClient: @unchecked Sendable {
             let pro: Item?
         }
 
+        let conciseTag = targetChinese ? "Direct" : "简洁直接"
+        let proTag = targetChinese ? "Formal" : "职场专业"
         let colNorm = Self.normalizedForDiff(colloquial)
         var conciseCand: BubbleCandidate?
         var proCand: BubbleCandidate?
@@ -201,54 +249,85 @@ final class LLMClient: @unchecked Sendable {
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(PairResp.self, from: data) {
             if let c = decoded.concise,
-               let eng = c.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !eng.isEmpty {
+               let out = (c.translation ?? c.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !out.isEmpty {
                 let pts = (c.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                let note = pts.first ?? (c.nuance ?? "更简短直接的表达")
-                conciseCand = BubbleCandidate(english: eng, styleLabel: "简洁直接", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+                let fallbackNote = targetChinese ? "Short, clear, direct Chinese" : "更简短直接的表达"
+                let note = pts.first ?? (c.nuance ?? fallbackNote)
+                conciseCand = BubbleCandidate(english: out, styleLabel: conciseTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
             }
             if let p = decoded.pro,
-               let eng = p.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !eng.isEmpty,
-               Self.normalizedForDiff(eng) != colNorm {
+               let out = (p.translation ?? p.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !out.isEmpty,
+               Self.normalizedForDiff(out) != colNorm {
                 let pts = (p.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                let note = pts.first ?? (p.nuance ?? "更得体专业的职场表达")
-                proCand = BubbleCandidate(english: eng, styleLabel: "职场专业", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+                let fallbackNote = targetChinese ? "Polite, workplace-ready Chinese" : "更得体专业的职场表达"
+                let note = pts.first ?? (p.nuance ?? fallbackNote)
+                proCand = BubbleCandidate(english: out, styleLabel: proTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
             }
         } else {
-            let rescued = Self.fallbackParseCandidates(from: raw)
+            let rescued = Self.fallbackParseCandidates(from: raw, targetChinese: targetChinese)
             if let first = rescued.first {
-                conciseCand = BubbleCandidate(english: first.english, styleLabel: "简洁直接", nuance: "简洁直接表达", whyPoints: ["精简表达，直达重点"])
+                conciseCand = BubbleCandidate(
+                    english: first.english,
+                    styleLabel: conciseTag,
+                    nuance: targetChinese ? "Short & direct phrasing" : "简洁直接表达",
+                    whyPoints: [targetChinese ? "Concise and straight to the point" : "精简表达，直达重点"]
+                )
             }
             if rescued.count >= 2 && Self.normalizedForDiff(rescued[1].english) != colNorm {
-                proCand = BubbleCandidate(english: rescued[1].english, styleLabel: "职场专业", nuance: "得体职场表达", whyPoints: ["更适合正式沟通或邮件"])
+                proCand = BubbleCandidate(
+                    english: rescued[1].english,
+                    styleLabel: proTag,
+                    nuance: targetChinese ? "Polite formal phrasing" : "得体职场表达",
+                    whyPoints: [targetChinese ? "Polished tone for work or emails" : "更适合正式沟通或邮件"]
+                )
             }
             if conciseCand == nil && proCand == nil && !res.reasoning.isEmpty {
-                let fromThink = Self.rescueQuotedEnglish(from: res.reasoning).filter { Self.normalizedForDiff($0) != colNorm }
+                let rawThink = targetChinese
+                    ? Self.rescueQuotedChinese(from: res.reasoning)
+                    : Self.rescueQuotedEnglish(from: res.reasoning)
+                let fromThink = rawThink.filter { Self.normalizedForDiff($0) != colNorm }
                 if let first = fromThink.first {
-                    conciseCand = BubbleCandidate(english: first, styleLabel: "简洁直接", nuance: "精简直接表达", whyPoints: ["更简短直接的表达"])
+                    conciseCand = BubbleCandidate(
+                        english: first,
+                        styleLabel: conciseTag,
+                        nuance: targetChinese ? "Short & direct phrasing" : "精简直接表达",
+                        whyPoints: [targetChinese ? "Concise and direct expression" : "更简短直接的表达"]
+                    )
                 }
                 if fromThink.count >= 2 {
-                    proCand = BubbleCandidate(english: fromThink[1], styleLabel: "职场专业", nuance: "得体职场表达", whyPoints: ["更适合正式沟通"])
+                    proCand = BubbleCandidate(
+                        english: fromThink[1],
+                        styleLabel: proTag,
+                        nuance: targetChinese ? "Polite formal phrasing" : "得体职场表达",
+                        whyPoints: [targetChinese ? "Better suited for formal messages" : "更适合正式沟通"]
+                    )
                 }
             }
         }
         return (concise: conciseCand, pro: proCand)
     }
 
-    /// 兼容设置页「测速」调用的单次测试接口（只生成单条地道口语，测速更贴近真实首字体验）
+    /// 兼容设置页「测速」调用的单次测试接口（英文辅助版）
     func translateChinese(_ text: String, contextBefore: String) async throws -> [BubbleCandidate] {
         if let hit = getCachedResult(for: text, isChinese: true) { return hit }
-        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore) { _ in }
+        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore, targetChinese: false) { _ in }
         return [single]
     }
 
-    /// 流式英文语法检查与地道润色（克制防过度纠错 + 实时透出思考/生成过程）
+    /// 设置页「测速」调用接口（中文辅助版：英文 → 地道中文）
+    func translateEnglishToChinese(_ text: String, contextBefore: String) async throws -> [BubbleCandidate] {
+        if let hit = getCachedResult(for: text, isChinese: false) { return hit }
+        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore, targetChinese: true) { _ in }
+        return [single]
+    }
+
+    /// 流式英文语法检查与地道润色（英文辅助版：克制防过度纠错 + 实时透出思考/生成过程）
     func streamEnglishGrammar(
         _ text: String,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> [BubbleCandidate] {
-        let cacheKey = "en:\(currentModelName):\(text)"
         if let hit = getCachedResult(for: text, isChinese: false) { return hit }
 
         let prompt = """
@@ -280,7 +359,7 @@ final class LLMClient: @unchecked Sendable {
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(Resp.self, from: data) {
             if decoded.hasError == false {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
             let fixed = (decoded.correctedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -299,22 +378,96 @@ final class LLMClient: @unchecked Sendable {
                 items.append(BubbleCandidate(english: upgrade, styleLabel: "更地道表达", nuance: upWhy.first ?? "", whyPoints: upWhy))
             }
             if items.isEmpty {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
         } else {
             if raw.contains("\"hasError\":false") || raw.contains("\"hasError\": false") {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
-            items = Self.fallbackParseGrammar(from: raw, original: text)
+            items = Self.fallbackParseGrammar(from: raw, original: text, targetChinese: false)
             if items.isEmpty {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
         }
 
-        setCached(cacheKey, value: items)
+        storeCachedResult(items, for: text, isChinese: false)
+        return items
+    }
+
+    /// 流式中文语法与地道润色（中文辅助版：帮助英文母语者把中文写自然，要点用英文 + 拼音解释）
+    func streamChineseGrammar(
+        _ text: String,
+        onProgress: @escaping @Sendable (AIStreamProgress) -> Void
+    ) async throws -> [BubbleCandidate] {
+        if let hit = getCachedResult(for: text, isChinese: true) { return hit }
+
+        let prompt = """
+        Act as a restrained, practical Mandarin Chinese tutor for English speakers.
+        STRICT RULE: Check ONLY genuine Chinese grammar mistakes, wrong measure words/particles (的/得/地/了/过), awkward word order, or obvious English-to-Chinese translationese.
+        If the Chinese text is ALREADY natural and idiomatic (including casual chat), you MUST return {"hasError":false} and DO NOT rewrite or nitpick!
+        Keep reasoning ultra-brief and return valid JSON only (use 「」 instead of ASCII quotes inside notes):
+        {"hasError":true,"correctedText":"minimal natural Simplified Chinese fix","nativeUpgrade":"optional more idiomatic Chinese if clearly better","whyPoints":["Short English explanation with Pinyin (10-24 words)"]}
+        Text: "\(text)"
+        """
+        let res = try await streamChatCompletion(
+            prompt: prompt,
+            maxTokens: 1800,
+            stageLabel: "Checking Chinese naturalness",
+            onProgress: onProgress
+        )
+        let raw = res.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? res.reasoning : res.content
+        let cleaned = Self.extractJsonObject(from: raw, expectedKey: "hasError")
+        struct Resp: Decodable {
+            let hasError: Bool?
+            let correctedText: String?
+            let nativeUpgrade: String?
+            let whyPoints: [String]?
+            let summary: String?
+            let nativeUpgradeNote: String?
+        }
+
+        var items: [BubbleCandidate] = []
+        if let data = cleaned.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(Resp.self, from: data) {
+            if decoded.hasError == false {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+            let fixed = (decoded.correctedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let upgrade = (decoded.nativeUpgrade ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let points = (decoded.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let fallbackWhy = (decoded.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveWhy = !points.isEmpty ? points : (fallbackWhy.isEmpty ? ["Fixed grammar or unnatural word order"] : [fallbackWhy])
+
+            let origNorm = Self.normalizedForDiff(text)
+            if !fixed.isEmpty && Self.normalizedForDiff(fixed) != origNorm {
+                items.append(BubbleCandidate(english: fixed, styleLabel: "Grammar Fix", nuance: effectiveWhy.first ?? "", whyPoints: effectiveWhy))
+            }
+            if !upgrade.isEmpty && Self.normalizedForDiff(upgrade) != origNorm && Self.normalizedForDiff(upgrade) != Self.normalizedForDiff(fixed) {
+                let upNote = (decoded.nativeUpgradeNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let upWhy = !upNote.isEmpty ? [upNote] : effectiveWhy
+                items.append(BubbleCandidate(english: upgrade, styleLabel: "More Native", nuance: upWhy.first ?? "", whyPoints: upWhy))
+            }
+            if items.isEmpty {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+        } else {
+            if raw.contains("\"hasError\":false") || raw.contains("\"hasError\": false") {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+            items = Self.fallbackParseGrammar(from: raw, original: text, targetChinese: true)
+            if items.isEmpty {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+        }
+
+        storeCachedResult(items, for: text, isChinese: true)
         return items
     }
 
@@ -419,7 +572,7 @@ final class LLMClient: @unchecked Sendable {
             "max_tokens": maxTokens,
             "stream": true,
             "messages": [
-                ["role": "system", "content": "Fast, restrained macOS English tutor. Output compact valid JSON immediately. No thinking steps, no markdown, never over-correct already-natural English."],
+                ["role": "system", "content": "Fast, restrained macOS bilingual tutor (English & Simplified Chinese). Output compact valid JSON immediately. No thinking steps, no markdown, never over-correct already-natural text."],
                 ["role": "user", "content": prompt]
             ]
         ]
@@ -569,7 +722,7 @@ final class LLMClient: @unchecked Sendable {
                 "num_predict": maxTokens
             ],
             "messages": [
-                ["role": "system", "content": "Fast, restrained macOS English tutor. Output compact valid JSON immediately. Never over-correct already-natural English."],
+                ["role": "system", "content": "Fast, restrained macOS bilingual tutor (English & Simplified Chinese). Output compact valid JSON immediately. Never over-correct already-natural text."],
                 ["role": "user", "content": prompt]
             ]
         ]
@@ -683,6 +836,35 @@ final class LLMClient: @unchecked Sendable {
         return results
     }
 
+    /// 思考流截断兜底（中文辅助版）：从 reasoning 尾部逆向提取带引号的成型中文译文
+    private static func rescueQuotedChinese(from reasoning: String) -> [String] {
+        guard !reasoning.isEmpty else { return [] }
+        let jsonRescued = fallbackParseCandidates(from: reasoning, targetChinese: true).map { $0.english }
+        if !jsonRescued.isEmpty { return jsonRescued }
+
+        guard let quoteRegex = try? NSRegularExpression(pattern: "[\"「“]([^\"」”\\n]{2,120})[\"」”]") else {
+            return []
+        }
+        let ns = reasoning as NSString
+        let matches = quoteRegex.matches(in: reasoning, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<String>()
+        var results: [String] = []
+
+        for m in matches.reversed() {
+            let candidate = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasHan = candidate.range(of: "\\p{Han}", options: .regularExpression) != nil
+            if hasHan && candidate.count >= 2 && !candidate.contains("JSON") {
+                let norm = normalizedForDiff(candidate)
+                if !seen.contains(norm) {
+                    seen.insert(norm)
+                    results.append(candidate)
+                    if results.count >= 3 { break }
+                }
+            }
+        }
+        return results
+    }
+
     private static func extractJsonObject(from raw: String, expectedKey: String) -> String {
         var text = raw
         if let regex = try? NSRegularExpression(pattern: "<think>[\\s\\S]*?</think>", options: [.caseInsensitive]) {
@@ -740,27 +922,28 @@ final class LLMClient: @unchecked Sendable {
         return text
     }
 
-    private static func fallbackParseCandidates(from raw: String) -> [BubbleCandidate] {
-        let defaultLabels = ["地道口语", "简洁直接", "职场专业"]
+    private static func fallbackParseCandidates(from raw: String, targetChinese: Bool = false) -> [BubbleCandidate] {
+        let defaultLabels = targetChinese ? ["Colloquial", "Direct", "Formal"] : ["地道口语", "简洁直接", "职场专业"]
+        let defaultNuance = targetChinese ? "Natural Chinese expression" : "地道自然表达"
         var out: [BubbleCandidate] = []
 
-        // 兜底 1：从破损/截断 JSON 中正则捞出 english 字段
-        if let engRegex = try? NSRegularExpression(pattern: "\"english\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"") {
+        // 兜底 1：从破损/截断 JSON 中正则捞出 translation / english 字段
+        if let valRegex = try? NSRegularExpression(pattern: "\"(?:translation|english)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"") {
             let ns = raw as NSString
-            let matches = engRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            let matches = valRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
             for (idx, m) in matches.prefix(3).enumerated() {
                 let val = ns.substring(with: m.range(at: 1))
                     .replacingOccurrences(of: "\\\"", with: "\"")
                     .replacingOccurrences(of: "\\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !val.isEmpty {
-                    out.append(BubbleCandidate(english: val, styleLabel: defaultLabels[min(idx, defaultLabels.count - 1)], nuance: "地道自然表达"))
+                    out.append(BubbleCandidate(english: val, styleLabel: defaultLabels[min(idx, defaultLabels.count - 1)], nuance: defaultNuance))
                 }
             }
         }
         if !out.isEmpty { return out }
 
-        // 兜底 2：若模型无视 JSON 要求直接输出了编号英文列表或纯英文译文，剥离 <think> 后按行挽救
+        // 兜底 2：若模型无视 JSON 要求直接输出了编号列表或纯译文，剥离 <think> 后按行挽救
         var stripped = raw
         if let regex = try? NSRegularExpression(pattern: "<think>[\\s\\S]*?</think>", options: [.caseInsensitive]) {
             stripped = regex.stringByReplacingMatches(in: stripped, range: NSRange(location: 0, length: (stripped as NSString).length), withTemplate: "")
@@ -780,15 +963,22 @@ final class LLMClient: @unchecked Sendable {
             let hasHan = s.range(of: "\\p{Han}", options: .regularExpression) != nil
             let lower = s.lowercased()
             let looksRefusal = lower.contains("i'm sorry") || lower.contains("cannot assist") || lower.contains("can't assist") || lower.contains("inappropriate")
-            if hasEnglish && !hasHan && !looksRefusal && s.count >= 4 && s.count <= 260 {
-                out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI 自然译文"))
-                if out.count >= 3 { break }
+            if targetChinese {
+                if hasHan && !looksRefusal && s.count >= 2 && s.count <= 200 {
+                    out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI natural Chinese"))
+                    if out.count >= 3 { break }
+                }
+            } else {
+                if hasEnglish && !hasHan && !looksRefusal && s.count >= 4 && s.count <= 260 {
+                    out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI 自然译文"))
+                    if out.count >= 3 { break }
+                }
             }
         }
         return out
     }
 
-    private static func fallbackParseGrammar(from raw: String, original: String) -> [BubbleCandidate] {
+    private static func fallbackParseGrammar(from raw: String, original: String, targetChinese: Bool = false) -> [BubbleCandidate] {
         func extractField(_ name: String) -> String? {
             guard let regex = try? NSRegularExpression(pattern: "\"\(name)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"") else {
                 return nil
@@ -803,12 +993,12 @@ final class LLMClient: @unchecked Sendable {
         let origNorm = normalizedForDiff(original)
         var items: [BubbleCandidate] = []
         if let fixed = extractField("correctedText"), normalizedForDiff(fixed) != origNorm {
-            let note = extractField("summary") ?? "修正语法与中式表达"
-            items.append(BubbleCandidate(english: fixed, styleLabel: "语法修正", nuance: note, whyPoints: [note]))
+            let note = extractField("summary") ?? (targetChinese ? "Fixed grammar & word order" : "修正语法与中式表达")
+            items.append(BubbleCandidate(english: fixed, styleLabel: targetChinese ? "Grammar Fix" : "语法修正", nuance: note, whyPoints: [note]))
         }
         if let up = extractField("nativeUpgrade"), normalizedForDiff(up) != origNorm, up != items.first?.english {
-            let note = extractField("nativeUpgradeNote") ?? "更自然的母语表达"
-            items.append(BubbleCandidate(english: up, styleLabel: "更地道表达", nuance: note, whyPoints: [note]))
+            let note = extractField("nativeUpgradeNote") ?? (targetChinese ? "More idiomatic Chinese" : "更自然的母语表达")
+            items.append(BubbleCandidate(english: up, styleLabel: targetChinese ? "More Native" : "更地道表达", nuance: note, whyPoints: [note]))
         }
         return items
     }

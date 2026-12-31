@@ -7,6 +7,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
     private static var retainedDelegate: LingoKeyAppDelegate?
 
     private var statusItem: NSStatusItem!
+    private var languageModeMenuItem: NSMenuItem?
     private var badgeModeMenuItem: NSMenuItem?
     private var wechatAutoMenuItem: NSMenuItem?
     private var engineMenuItem: NSMenuItem?
@@ -106,10 +107,15 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.title = "LK"
 
         let menu = NSMenu()
-        let toggleItem = NSMenuItem(title: "启用输入框英语助手（⌥Space 随时展开）", action: #selector(toggleEnabled(_:)), keyEquivalent: "e")
+        let toggleItem = NSMenuItem(title: "启用输入框双语助手（⌥Space 随时展开）", action: #selector(toggleEnabled(_:)), keyEquivalent: "e")
         toggleItem.target = self
         toggleItem.state = .on
         menu.addItem(toggleItem)
+
+        let langItem = NSMenuItem(title: languageModeMenuTitle(), action: #selector(toggleLanguageMode(_:)), keyEquivalent: "l")
+        langItem.target = self
+        languageModeMenuItem = langItem
+        menu.addItem(langItem)
 
         let modeItem = NSMenuItem(title: "Grammarly 角标模式（先显小角标，悬停/点击展开）", action: #selector(toggleBadgeMode(_:)), keyEquivalent: "g")
         modeItem.target = self
@@ -160,6 +166,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
+    private func languageModeMenuTitle() -> String {
+        config.languageMode == .learnChinese
+            ? "当前模式：中文辅助版 (Learn Chinese) ⇄ 点此切换"
+            : "当前模式：英文辅助版（学英语）⇄ 点此切换"
+    }
+
     private func engineSummaryText() -> String {
         let basePart = config.enableFastBaseline ? "极速保底" : "纯AI"
         if config.enableLLMRefine && llmClient.isConfigured {
@@ -172,6 +184,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         config = newConfig
         LingoKeyConfigStore.shared.save(newConfig)
         llmClient = LLMClient(config: newConfig)
+        languageModeMenuItem?.title = languageModeMenuTitle()
         badgeModeMenuItem?.state = newConfig.grammarlyBadgeMode ? .on : .off
         wechatAutoMenuItem?.state = newConfig.wechatAutoPopup ? .on : .off
         engineMenuItem?.title = engineSummaryText()
@@ -235,6 +248,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleLanguageMode(_ sender: NSMenuItem) {
+        config.languageMode = (config.languageMode == .learnEnglish) ? .learnChinese : .learnEnglish
+        applyNewConfig(config)
+        dismissBubble()
+    }
+
     @objc private func toggleBadgeMode(_ sender: NSMenuItem) {
         config.grammarlyBadgeMode.toggle()
         sender.state = config.grammarlyBadgeMode ? .on : .off
@@ -253,11 +272,14 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func runSelfTest() {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let anchor = NSRect(x: screen.midX - 200, y: screen.minY + 120, width: 420, height: 48)
+        let sample = config.languageMode == .learnChinese
+            ? "This new version feels super fast and clean, just like Grammarly!"
+            : "这个新版本反应特别快，界面也很像 Grammarly"
         let fakeSnapshot = FocusedInputSnapshot(
             element: nil,
-            fullText: "这个新版本反应特别快，界面也很像 Grammarly",
-            activeClause: "这个新版本反应特别快，界面也很像 Grammarly",
-            clauseRange: NSRange(location: 0, length: 24),
+            fullText: sample,
+            activeClause: sample,
+            clauseRange: NSRange(location: 0, length: (sample as NSString).length),
             prefixBeforeClause: "",
             inputBoxRect: anchor,
             captureMode: .clipboardAll
@@ -462,18 +484,22 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let self, !Task.isCancelled else { return }
 
-            let isChinese = trimmed.range(of: "\\p{Han}", options: .regularExpression) != nil
+            let hasChinese = trimmed.range(of: "\\p{Han}", options: .regularExpression) != nil
+            let learningChinese = currentConfig.languageMode == .learnChinese
+            // 英文辅助版：输入中文→翻译英文，输入英文→语法纠错；中文辅助版：输入英文→翻译中文，输入中文→中文语法与地道润色
+            let needsTranslation = learningChinese ? !hasChinese : hasChinese
+            let isGrammarMode = !needsTranslation
             let shouldUseAI = currentConfig.enableLLMRefine && client.isConfigured
             let shouldUseBaseline = currentConfig.enableFastBaseline
 
             FloatingBubbleController.shared.resetStreamProgress()
 
-            // 若大模型缓存已直接命中，0ms 秒出（中文顺序已按 简洁直接 -> 地道口语 -> 职场专业 排好）
-            if shouldUseAI, let cachedAI = client.getCachedResult(for: trimmed, isChinese: isChinese) {
+            // 若大模型缓存已直接命中，0ms 秒出
+            if shouldUseAI, let cachedAI = client.getCachedResult(for: trimmed, isChinese: hasChinese) {
                 if cachedAI.isEmpty {
                     if immediate {
                         FloatingBubbleController.shared.showCompactSuccess(
-                            text: "英文表达很自然，无需修改",
+                            text: learningChinese ? "Your Chinese looks natural!" : "英文表达很自然，无需修改",
                             near: snapshot.inputBoxRect,
                             onClose: { [weak self] in self?.dismissBubble() }
                         )
@@ -486,10 +512,10 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     cachedAI,
                     snapshot: snapshot,
                     trimmed: trimmed,
-                    isGrammar: !isChinese,
+                    isGrammar: isGrammarMode,
                     immediate: immediate,
                     isRefining: false,
-                    engineBadge: "AI 缓存秒出"
+                    engineBadge: learningChinese ? "AI Cached" : "AI 缓存秒出"
                 )
                 return
             }
@@ -504,40 +530,46 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             self.stage2FinishedForCurrentRun = false
             self.aiFailedForCurrentRun = false
 
-            // 仅在中文翻译或用户手动按 ⌥Space 时先显轻量加载角标；英文自动打字保持静默以免误闪
-            if (isChinese || immediate) && (shouldUseBaseline || shouldUseAI) {
+            // 翻译任务或用户手动 ⌥Space 时先显轻量加载角标；自动语法检查保持静默以免误闪
+            if (needsTranslation || immediate) && (shouldUseBaseline || shouldUseAI) {
                 FloatingBubbleController.shared.showLoadingBadge(
                     near: snapshot.inputBoxRect,
                     onClose: { [weak self] in self?.dismissBubble() }
                 )
             }
 
-            // 通道 A：极速保底引擎（中文：有道移动版/Google/MyMemory 竞速 ~150ms 作为默认第 1 项「简洁直接」；英文：本地规则+LanguageTool）
+            // 通道 A：极速保底引擎（中文/英文翻译竞速 ~150ms 作为第 1 项；英文语法走本地规则+LanguageTool；中文语法直接由 AI 负责）
             var activeBaselineTask: Task<Void, Never>?
-            if shouldUseBaseline {
+            if shouldUseBaseline && (needsTranslation || !learningChinese) {
                 let bTask = Task { @MainActor [weak self] in
                     let fastItems: [BubbleCandidate]
-                    if isChinese {
-                        fastItems = await baseline.translateChineseBaseline(trimmed)
+                    if needsTranslation {
+                        if learningChinese {
+                            fastItems = await baseline.translateEnglishToChineseBaseline(trimmed)
+                        } else {
+                            fastItems = await baseline.translateChineseBaseline(trimmed)
+                        }
                     } else {
                         fastItems = await baseline.checkEnglishBaseline(trimmed)
                     }
                     guard let self, !Task.isCancelled, self.currentRunId == runId else { return }
 
-                    if !isChinese && self.aiFinishedForCurrentRun { return }
-                    if isChinese && self.stage2FinishedForCurrentRun { return }
+                    if isGrammarMode && self.aiFinishedForCurrentRun { return }
+                    if needsTranslation && self.stage2FinishedForCurrentRun { return }
 
                     if fastItems.isEmpty {
                         if !shouldUseAI && immediate {
-                            if isChinese {
+                            if needsTranslation {
                                 FloatingBubbleController.shared.showCompactError(
-                                    text: "机翻保底暂不可用，请检查网络或在设置启用 Ollama/大模型",
+                                    text: learningChinese
+                                        ? "Fast translation unavailable. Check network or enable AI/Ollama."
+                                        : "机翻保底暂不可用，请检查网络或在设置启用 Ollama/大模型",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
                             } else {
                                 FloatingBubbleController.shared.showCompactSuccess(
-                                    text: "基础语法与拼写无误",
+                                    text: learningChinese ? "No basic issues found." : "基础语法与拼写无误",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
@@ -549,12 +581,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
 
                     self.baselineDisplayedForCurrentRun = true
-                    if isChinese {
+                    if needsTranslation {
                         self.baselineConciseForCurrentRun = fastItems.first
-                        // 若阶段 1「地道口语」比保底更快返回，则把保底「简洁直接」优雅补到第 1 位，不覆盖已出的「地道口语」
                         if let existingColloquial = self.colloquialForCurrentRun, let baseConcise = fastItems.first {
                             let merged = [baseConcise, existingColloquial]
-                            let wasViewingColloquial = self.activeCandidates.first?.styleLabel == "地道口语" && self.selectedIndex == 0
+                            let firstLabel = self.activeCandidates.first?.styleLabel ?? ""
+                            let wasViewingColloquial = (firstLabel == "地道口语" || firstLabel == "Colloquial") && self.selectedIndex == 0
                             self.activeCandidates = merged
                             if wasViewingColloquial { self.selectedIndex = 1 }
                             FloatingBubbleController.shared.upgradeWithAI(
@@ -575,16 +607,22 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
 
                     let stillWaitingAI = shouldUseAI && !self.aiFailedForCurrentRun && !self.aiFinishedForCurrentRun
+                    let baseBadge: String
+                    if learningChinese {
+                        baseBadge = stillWaitingAI ? "Fast Baseline · AI Refining" : "Fast Baseline"
+                    } else {
+                        baseBadge = stillWaitingAI
+                            ? (needsTranslation ? "极速保底 · 优先生成口语中" : "极速保底 · AI 分析中")
+                            : "极速保底"
+                    }
                     self.presentResults(
                         fastItems,
                         snapshot: snapshot,
                         trimmed: trimmed,
-                        isGrammar: !isChinese,
+                        isGrammar: isGrammarMode,
                         immediate: immediate,
                         isRefining: stillWaitingAI,
-                        engineBadge: stillWaitingAI
-                            ? (isChinese ? "极速保底 · 优先生成口语中" : "极速保底 · AI 分析中")
-                            : "极速保底"
+                        engineBadge: baseBadge
                     )
                 }
                 self.baselineTask = bTask
@@ -610,10 +648,15 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            if isChinese {
-                // 阶段 1：只生成「地道口语」单条结果，流式透出思考/生成过程，出结果立刻展示
+            if needsTranslation {
+                // 阶段 1：优先流式生成单条「地道口语 / Colloquial」
                 let stage1AI = Task<BubbleCandidate, Error> {
-                    try await client.streamColloquialTranslation(trimmed, contextBefore: prefix, onProgress: forwardProgress)
+                    try await client.streamColloquialTranslation(
+                        trimmed,
+                        contextBefore: prefix,
+                        targetChinese: learningChinese,
+                        onProgress: forwardProgress
+                    )
                 }
 
                 self.refineTask = Task { @MainActor [weak self] in
@@ -637,7 +680,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             stage1Candidates = [colloquial]
                         }
 
-                        let midBadge = "地道口语已出 (\(stage1Elapsed)) · 补充其余中"
+                        let midBadge = learningChinese
+                            ? "Colloquial ready (\(stage1Elapsed)) · Adding styles"
+                            : "地道口语已出 (\(stage1Elapsed)) · 补充其余中"
                         self.activeContext = snapshot
                         self.activeCandidates = stage1Candidates
                         self.activeSourceText = trimmed
@@ -669,18 +714,21 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                         }
 
                         FloatingBubbleController.shared.updateStreamProgress(
-                            phase: "「地道口语」已出 (\(stage1Elapsed)) · 后台补充「简洁/职场」…",
+                            phase: learningChinese
+                                ? "Colloquial ready (\(stage1Elapsed)) · Generating Direct & Formal…"
+                                : "「地道口语」已出 (\(stage1Elapsed)) · 后台补充「简洁/职场」…",
                             log: "",
                             isStreaming: true,
                             isThinking: false
                         )
 
-                        // 阶段 2：在「地道口语」已可用后，后台慢慢生成 AI 优化版「简洁直接」与「职场专业」
+                        // 阶段 2：后台慢慢补充「简洁直接 / Direct」与「职场专业 / Formal」
                         let stage2AI = Task<(concise: BubbleCandidate?, pro: BubbleCandidate?), Error> {
                             try await client.streamConciseAndProTranslations(
                                 trimmed,
                                 colloquial: colloquial.english,
                                 contextBefore: prefix,
+                                targetChinese: learningChinese,
                                 onProgress: forwardProgress
                             )
                         }
@@ -696,7 +744,6 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 self.stage2FinishedForCurrentRun = true
                                 self.baselineTask?.cancel()
 
-                                // 固定标签顺序：第 1 个「简洁直接」，第 2 个「地道口语」，第 3 个「职场专业」
                                 var finalList: [BubbleCandidate] = []
                                 if let conciseItem = extras.concise ?? self.baselineConciseForCurrentRun {
                                     finalList.append(conciseItem)
@@ -706,8 +753,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                     finalList.append(proItem)
                                 }
 
-                                let hadOnlyColloquial = self.activeCandidates.count == 1 && self.activeCandidates.first?.styleLabel == "地道口语"
-                                client.storeCachedResult(finalList, for: trimmed, isChinese: true)
+                                let firstLabel = self.activeCandidates.first?.styleLabel ?? ""
+                                let hadOnlyColloquial = self.activeCandidates.count == 1 && (firstLabel == "地道口语" || firstLabel == "Colloquial")
+                                client.storeCachedResult(finalList, for: trimmed, isChinese: hasChinese)
                                 self.activeCandidates = finalList
                                 self.activeRefining = false
                                 self.activeEngineBadge = badgeLabel
@@ -731,7 +779,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 }
                                 FloatingBubbleController.shared.markRefineFinished(
                                     engineBadge: badgeLabel,
-                                    finalPhase: "AI 全部 3 种风格已就绪（共 \(totalElapsed)）"
+                                    finalPhase: learningChinese
+                                        ? "All 3 AI styles ready (\(totalElapsed))"
+                                        : "AI 全部 3 种风格已就绪（共 \(totalElapsed)）"
                                 )
                             } catch is CancellationError {
                                 return
@@ -739,16 +789,17 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 return
                             } catch {
                                 guard let self, self.currentRunId == runId, !Task.isCancelled else { return }
-                                // 阶段 2 失败绝不弹错，平滑收尾并保留已出的「简洁直接 + 地道口语」
                                 self.stage2FinishedForCurrentRun = true
                                 self.activeRefining = false
                                 self.activeEngineBadge = badgeLabel
                                 if !self.activeCandidates.isEmpty {
-                                    client.storeCachedResult(self.activeCandidates, for: trimmed, isChinese: true)
+                                    client.storeCachedResult(self.activeCandidates, for: trimmed, isChinese: hasChinese)
                                 }
                                 FloatingBubbleController.shared.markRefineFinished(
                                     engineBadge: badgeLabel,
-                                    finalPhase: "地道口语已就绪（其余风格暂跳过）"
+                                    finalPhase: learningChinese
+                                        ? "Colloquial ready (extra styles skipped)"
+                                        : "地道口语已就绪（其余风格暂跳过）"
                                 )
                             }
                         }
@@ -772,14 +823,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
 
                         if self.baselineDisplayedForCurrentRun {
                             self.activeRefining = false
-                            self.activeEngineBadge = "极速保底"
+                            self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                             FloatingBubbleController.shared.markRefineFinished(
-                                engineBadge: "极速保底",
-                                finalPhase: "AI 暂不可用，已由极速保底承接（\(msg.prefix(24))）"
+                                engineBadge: self.activeEngineBadge,
+                                finalPhase: learningChinese
+                                    ? "AI unavailable, kept fast baseline (\(msg.prefix(24)))"
+                                    : "AI 暂不可用，已由极速保底承接（\(msg.prefix(24))）"
                             )
                         } else if immediate {
                             FloatingBubbleController.shared.showCompactError(
-                                text: "调用失败：\(msg.prefix(52))",
+                                text: learningChinese ? "Error: \(msg.prefix(52))" : "调用失败：\(msg.prefix(52))",
                                 near: snapshot.inputBoxRect,
                                 onClose: { [weak self] in self?.dismissBubble() }
                             )
@@ -789,9 +842,13 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             } else {
-                // 英文语法检查与润色：流式透出思考过程，克制防过度纠错
+                // 语法检查与润色：英文辅助版检查英文，中文辅助版检查中文
                 let runningGrammar = Task<[BubbleCandidate], Error> {
-                    try await client.streamEnglishGrammar(trimmed, onProgress: forwardProgress)
+                    if learningChinese {
+                        return try await client.streamChineseGrammar(trimmed, onProgress: forwardProgress)
+                    } else {
+                        return try await client.streamEnglishGrammar(trimmed, onProgress: forwardProgress)
+                    }
                 }
 
                 self.refineTask = Task { @MainActor [weak self] in
@@ -809,14 +866,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                         guard !aiItems.isEmpty else {
                             if self.baselineDisplayedForCurrentRun {
                                 self.activeRefining = false
-                                self.activeEngineBadge = "极速保底"
+                                self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                                 FloatingBubbleController.shared.markRefineFinished(
-                                    engineBadge: "极速保底",
-                                    finalPhase: "AI 复核无额外语法问题（\(totalElapsed)）"
+                                    engineBadge: self.activeEngineBadge,
+                                    finalPhase: learningChinese
+                                        ? "AI found no extra issues (\(totalElapsed))"
+                                        : "AI 复核无额外语法问题（\(totalElapsed)）"
                                 )
                             } else if immediate {
                                 FloatingBubbleController.shared.showCompactSuccess(
-                                    text: "英文表达很自然，无需修改",
+                                    text: learningChinese ? "Your Chinese looks natural!" : "英文表达很自然，无需修改",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
@@ -848,7 +907,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             )
                             FloatingBubbleController.shared.markRefineFinished(
                                 engineBadge: badgeLabel,
-                                finalPhase: "AI 语法分析完成（\(totalElapsed)）"
+                                finalPhase: learningChinese ? "AI check complete (\(totalElapsed))" : "AI 语法分析完成（\(totalElapsed)）"
                             )
                         } else {
                             self.presentResults(
@@ -862,7 +921,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             )
                             FloatingBubbleController.shared.markRefineFinished(
                                 engineBadge: badgeLabel,
-                                finalPhase: "AI 语法分析完成（\(totalElapsed)）"
+                                finalPhase: learningChinese ? "AI check complete (\(totalElapsed))" : "AI 语法分析完成（\(totalElapsed)）"
                             )
                         }
                     } catch is CancellationError {
@@ -885,14 +944,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
 
                         if self.baselineDisplayedForCurrentRun {
                             self.activeRefining = false
-                            self.activeEngineBadge = "极速保底"
+                            self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                             FloatingBubbleController.shared.markRefineFinished(
-                                engineBadge: "极速保底",
-                                finalPhase: "AI 暂不可用，已由极速保底承接（\(msg.prefix(24))）"
+                                engineBadge: self.activeEngineBadge,
+                                finalPhase: learningChinese
+                                    ? "AI unavailable, kept fast baseline (\(msg.prefix(24)))"
+                                    : "AI 暂不可用，已由极速保底承接（\(msg.prefix(24))）"
                             )
                         } else if immediate {
                             FloatingBubbleController.shared.showCompactError(
-                                text: "调用失败：\(msg.prefix(52))",
+                                text: learningChinese ? "Error: \(msg.prefix(52))" : "调用失败：\(msg.prefix(52))",
                                 near: snapshot.inputBoxRect,
                                 onClose: { [weak self] in self?.dismissBubble() }
                             )
@@ -949,6 +1010,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             isGrammar: activeIsGrammar,
             isRefining: activeRefining,
             engineBadge: activeEngineBadge,
+            uiInEnglish: config.languageMode == .learnChinese,
             near: snapshot.inputBoxRect,
             onSelectTab: { [weak self] idx in
                 guard let self, self.selectedIndex != idx else { return }

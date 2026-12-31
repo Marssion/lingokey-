@@ -125,6 +125,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
     private static var retainedDelegate: LingoKeyAppDelegate?
 
     private var statusItem: NSStatusItem!
+    private var languageModeMenuItem: NSMenuItem?
     private var badgeModeMenuItem: NSMenuItem?
     private var wechatAutoMenuItem: NSMenuItem?
     private var engineMenuItem: NSMenuItem?
@@ -224,10 +225,15 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.title = "LK"
 
         let menu = NSMenu()
-        let toggleItem = NSMenuItem(title: "启用输入框英语助手（⌥Space 随时展开）", action: #selector(toggleEnabled(_:)), keyEquivalent: "e")
+        let toggleItem = NSMenuItem(title: "启用输入框双语助手（⌥Space 随时展开）", action: #selector(toggleEnabled(_:)), keyEquivalent: "e")
         toggleItem.target = self
         toggleItem.state = .on
         menu.addItem(toggleItem)
+
+        let langItem = NSMenuItem(title: languageModeMenuTitle(), action: #selector(toggleLanguageMode(_:)), keyEquivalent: "l")
+        langItem.target = self
+        languageModeMenuItem = langItem
+        menu.addItem(langItem)
 
         let modeItem = NSMenuItem(title: "Grammarly 角标模式（先显小角标，悬停/点击展开）", action: #selector(toggleBadgeMode(_:)), keyEquivalent: "g")
         modeItem.target = self
@@ -278,6 +284,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
+    private func languageModeMenuTitle() -> String {
+        config.languageMode == .learnChinese
+            ? "当前模式：中文辅助版 (Learn Chinese) ⇄ 点此切换"
+            : "当前模式：英文辅助版（学英语）⇄ 点此切换"
+    }
+
     private func engineSummaryText() -> String {
         let basePart = config.enableFastBaseline ? "极速保底" : "纯AI"
         if config.enableLLMRefine && llmClient.isConfigured {
@@ -290,6 +302,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         config = newConfig
         LingoKeyConfigStore.shared.save(newConfig)
         llmClient = LLMClient(config: newConfig)
+        languageModeMenuItem?.title = languageModeMenuTitle()
         badgeModeMenuItem?.state = newConfig.grammarlyBadgeMode ? .on : .off
         wechatAutoMenuItem?.state = newConfig.wechatAutoPopup ? .on : .off
         engineMenuItem?.title = engineSummaryText()
@@ -353,6 +366,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func toggleLanguageMode(_ sender: NSMenuItem) {
+        config.languageMode = (config.languageMode == .learnEnglish) ? .learnChinese : .learnEnglish
+        applyNewConfig(config)
+        dismissBubble()
+    }
+
     @objc private func toggleBadgeMode(_ sender: NSMenuItem) {
         config.grammarlyBadgeMode.toggle()
         sender.state = config.grammarlyBadgeMode ? .on : .off
@@ -371,11 +390,14 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func runSelfTest() {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let anchor = NSRect(x: screen.midX - 200, y: screen.minY + 120, width: 420, height: 48)
+        let sample = config.languageMode == .learnChinese
+            ? "This new version feels super fast and clean, just like Grammarly!"
+            : "这个新版本反应特别快，界面也很像 Grammarly"
         let fakeSnapshot = FocusedInputSnapshot(
             element: nil,
-            fullText: "这个新版本反应特别快，界面也很像 Grammarly",
-            activeClause: "这个新版本反应特别快，界面也很像 Grammarly",
-            clauseRange: NSRange(location: 0, length: 24),
+            fullText: sample,
+            activeClause: sample,
+            clauseRange: NSRange(location: 0, length: (sample as NSString).length),
             prefixBeforeClause: "",
             inputBoxRect: anchor,
             captureMode: .clipboardAll
@@ -580,18 +602,22 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             }
             guard let self, !Task.isCancelled else { return }
 
-            let isChinese = trimmed.range(of: "\\\\p{Han}", options: .regularExpression) != nil
+            let hasChinese = trimmed.range(of: "\\\\p{Han}", options: .regularExpression) != nil
+            let learningChinese = currentConfig.languageMode == .learnChinese
+            // 英文辅助版：输入中文→翻译英文，输入英文→语法纠错；中文辅助版：输入英文→翻译中文，输入中文→中文语法与地道润色
+            let needsTranslation = learningChinese ? !hasChinese : hasChinese
+            let isGrammarMode = !needsTranslation
             let shouldUseAI = currentConfig.enableLLMRefine && client.isConfigured
             let shouldUseBaseline = currentConfig.enableFastBaseline
 
             FloatingBubbleController.shared.resetStreamProgress()
 
-            // 若大模型缓存已直接命中，0ms 秒出（中文顺序已按 简洁直接 -> 地道口语 -> 职场专业 排好）
-            if shouldUseAI, let cachedAI = client.getCachedResult(for: trimmed, isChinese: isChinese) {
+            // 若大模型缓存已直接命中，0ms 秒出
+            if shouldUseAI, let cachedAI = client.getCachedResult(for: trimmed, isChinese: hasChinese) {
                 if cachedAI.isEmpty {
                     if immediate {
                         FloatingBubbleController.shared.showCompactSuccess(
-                            text: "英文表达很自然，无需修改",
+                            text: learningChinese ? "Your Chinese looks natural!" : "英文表达很自然，无需修改",
                             near: snapshot.inputBoxRect,
                             onClose: { [weak self] in self?.dismissBubble() }
                         )
@@ -604,10 +630,10 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     cachedAI,
                     snapshot: snapshot,
                     trimmed: trimmed,
-                    isGrammar: !isChinese,
+                    isGrammar: isGrammarMode,
                     immediate: immediate,
                     isRefining: false,
-                    engineBadge: "AI 缓存秒出"
+                    engineBadge: learningChinese ? "AI Cached" : "AI 缓存秒出"
                 )
                 return
             }
@@ -622,40 +648,46 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             self.stage2FinishedForCurrentRun = false
             self.aiFailedForCurrentRun = false
 
-            // 仅在中文翻译或用户手动按 ⌥Space 时先显轻量加载角标；英文自动打字保持静默以免误闪
-            if (isChinese || immediate) && (shouldUseBaseline || shouldUseAI) {
+            // 翻译任务或用户手动 ⌥Space 时先显轻量加载角标；自动语法检查保持静默以免误闪
+            if (needsTranslation || immediate) && (shouldUseBaseline || shouldUseAI) {
                 FloatingBubbleController.shared.showLoadingBadge(
                     near: snapshot.inputBoxRect,
                     onClose: { [weak self] in self?.dismissBubble() }
                 )
             }
 
-            // 通道 A：极速保底引擎（中文：有道移动版/Google/MyMemory 竞速 ~150ms 作为默认第 1 项「简洁直接」；英文：本地规则+LanguageTool）
+            // 通道 A：极速保底引擎（中文/英文翻译竞速 ~150ms 作为第 1 项；英文语法走本地规则+LanguageTool；中文语法直接由 AI 负责）
             var activeBaselineTask: Task<Void, Never>?
-            if shouldUseBaseline {
+            if shouldUseBaseline && (needsTranslation || !learningChinese) {
                 let bTask = Task { @MainActor [weak self] in
                     let fastItems: [BubbleCandidate]
-                    if isChinese {
-                        fastItems = await baseline.translateChineseBaseline(trimmed)
+                    if needsTranslation {
+                        if learningChinese {
+                            fastItems = await baseline.translateEnglishToChineseBaseline(trimmed)
+                        } else {
+                            fastItems = await baseline.translateChineseBaseline(trimmed)
+                        }
                     } else {
                         fastItems = await baseline.checkEnglishBaseline(trimmed)
                     }
                     guard let self, !Task.isCancelled, self.currentRunId == runId else { return }
 
-                    if !isChinese && self.aiFinishedForCurrentRun { return }
-                    if isChinese && self.stage2FinishedForCurrentRun { return }
+                    if isGrammarMode && self.aiFinishedForCurrentRun { return }
+                    if needsTranslation && self.stage2FinishedForCurrentRun { return }
 
                     if fastItems.isEmpty {
                         if !shouldUseAI && immediate {
-                            if isChinese {
+                            if needsTranslation {
                                 FloatingBubbleController.shared.showCompactError(
-                                    text: "机翻保底暂不可用，请检查网络或在设置启用 Ollama/大模型",
+                                    text: learningChinese
+                                        ? "Fast translation unavailable. Check network or enable AI/Ollama."
+                                        : "机翻保底暂不可用，请检查网络或在设置启用 Ollama/大模型",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
                             } else {
                                 FloatingBubbleController.shared.showCompactSuccess(
-                                    text: "基础语法与拼写无误",
+                                    text: learningChinese ? "No basic issues found." : "基础语法与拼写无误",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
@@ -667,12 +699,12 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
 
                     self.baselineDisplayedForCurrentRun = true
-                    if isChinese {
+                    if needsTranslation {
                         self.baselineConciseForCurrentRun = fastItems.first
-                        // 若阶段 1「地道口语」比保底更快返回，则把保底「简洁直接」优雅补到第 1 位，不覆盖已出的「地道口语」
                         if let existingColloquial = self.colloquialForCurrentRun, let baseConcise = fastItems.first {
                             let merged = [baseConcise, existingColloquial]
-                            let wasViewingColloquial = self.activeCandidates.first?.styleLabel == "地道口语" && self.selectedIndex == 0
+                            let firstLabel = self.activeCandidates.first?.styleLabel ?? ""
+                            let wasViewingColloquial = (firstLabel == "地道口语" || firstLabel == "Colloquial") && self.selectedIndex == 0
                             self.activeCandidates = merged
                             if wasViewingColloquial { self.selectedIndex = 1 }
                             FloatingBubbleController.shared.upgradeWithAI(
@@ -693,16 +725,22 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
 
                     let stillWaitingAI = shouldUseAI && !self.aiFailedForCurrentRun && !self.aiFinishedForCurrentRun
+                    let baseBadge: String
+                    if learningChinese {
+                        baseBadge = stillWaitingAI ? "Fast Baseline · AI Refining" : "Fast Baseline"
+                    } else {
+                        baseBadge = stillWaitingAI
+                            ? (needsTranslation ? "极速保底 · 优先生成口语中" : "极速保底 · AI 分析中")
+                            : "极速保底"
+                    }
                     self.presentResults(
                         fastItems,
                         snapshot: snapshot,
                         trimmed: trimmed,
-                        isGrammar: !isChinese,
+                        isGrammar: isGrammarMode,
                         immediate: immediate,
                         isRefining: stillWaitingAI,
-                        engineBadge: stillWaitingAI
-                            ? (isChinese ? "极速保底 · 优先生成口语中" : "极速保底 · AI 分析中")
-                            : "极速保底"
+                        engineBadge: baseBadge
                     )
                 }
                 self.baselineTask = bTask
@@ -728,10 +766,15 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            if isChinese {
-                // 阶段 1：只生成「地道口语」单条结果，流式透出思考/生成过程，出结果立刻展示
+            if needsTranslation {
+                // 阶段 1：优先流式生成单条「地道口语 / Colloquial」
                 let stage1AI = Task<BubbleCandidate, Error> {
-                    try await client.streamColloquialTranslation(trimmed, contextBefore: prefix, onProgress: forwardProgress)
+                    try await client.streamColloquialTranslation(
+                        trimmed,
+                        contextBefore: prefix,
+                        targetChinese: learningChinese,
+                        onProgress: forwardProgress
+                    )
                 }
 
                 self.refineTask = Task { @MainActor [weak self] in
@@ -755,7 +798,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             stage1Candidates = [colloquial]
                         }
 
-                        let midBadge = "地道口语已出 (\\(stage1Elapsed)) · 补充其余中"
+                        let midBadge = learningChinese
+                            ? "Colloquial ready (\\(stage1Elapsed)) · Adding styles"
+                            : "地道口语已出 (\\(stage1Elapsed)) · 补充其余中"
                         self.activeContext = snapshot
                         self.activeCandidates = stage1Candidates
                         self.activeSourceText = trimmed
@@ -787,18 +832,21 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                         }
 
                         FloatingBubbleController.shared.updateStreamProgress(
-                            phase: "「地道口语」已出 (\\(stage1Elapsed)) · 后台补充「简洁/职场」…",
+                            phase: learningChinese
+                                ? "Colloquial ready (\\(stage1Elapsed)) · Generating Direct & Formal…"
+                                : "「地道口语」已出 (\\(stage1Elapsed)) · 后台补充「简洁/职场」…",
                             log: "",
                             isStreaming: true,
                             isThinking: false
                         )
 
-                        // 阶段 2：在「地道口语」已可用后，后台慢慢生成 AI 优化版「简洁直接」与「职场专业」
+                        // 阶段 2：后台慢慢补充「简洁直接 / Direct」与「职场专业 / Formal」
                         let stage2AI = Task<(concise: BubbleCandidate?, pro: BubbleCandidate?), Error> {
                             try await client.streamConciseAndProTranslations(
                                 trimmed,
                                 colloquial: colloquial.english,
                                 contextBefore: prefix,
+                                targetChinese: learningChinese,
                                 onProgress: forwardProgress
                             )
                         }
@@ -814,7 +862,6 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 self.stage2FinishedForCurrentRun = true
                                 self.baselineTask?.cancel()
 
-                                // 固定标签顺序：第 1 个「简洁直接」，第 2 个「地道口语」，第 3 个「职场专业」
                                 var finalList: [BubbleCandidate] = []
                                 if let conciseItem = extras.concise ?? self.baselineConciseForCurrentRun {
                                     finalList.append(conciseItem)
@@ -824,8 +871,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                     finalList.append(proItem)
                                 }
 
-                                let hadOnlyColloquial = self.activeCandidates.count == 1 && self.activeCandidates.first?.styleLabel == "地道口语"
-                                client.storeCachedResult(finalList, for: trimmed, isChinese: true)
+                                let firstLabel = self.activeCandidates.first?.styleLabel ?? ""
+                                let hadOnlyColloquial = self.activeCandidates.count == 1 && (firstLabel == "地道口语" || firstLabel == "Colloquial")
+                                client.storeCachedResult(finalList, for: trimmed, isChinese: hasChinese)
                                 self.activeCandidates = finalList
                                 self.activeRefining = false
                                 self.activeEngineBadge = badgeLabel
@@ -849,7 +897,9 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 }
                                 FloatingBubbleController.shared.markRefineFinished(
                                     engineBadge: badgeLabel,
-                                    finalPhase: "AI 全部 3 种风格已就绪（共 \\(totalElapsed)）"
+                                    finalPhase: learningChinese
+                                        ? "All 3 AI styles ready (\\(totalElapsed))"
+                                        : "AI 全部 3 种风格已就绪（共 \\(totalElapsed)）"
                                 )
                             } catch is CancellationError {
                                 return
@@ -857,16 +907,17 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 return
                             } catch {
                                 guard let self, self.currentRunId == runId, !Task.isCancelled else { return }
-                                // 阶段 2 失败绝不弹错，平滑收尾并保留已出的「简洁直接 + 地道口语」
                                 self.stage2FinishedForCurrentRun = true
                                 self.activeRefining = false
                                 self.activeEngineBadge = badgeLabel
                                 if !self.activeCandidates.isEmpty {
-                                    client.storeCachedResult(self.activeCandidates, for: trimmed, isChinese: true)
+                                    client.storeCachedResult(self.activeCandidates, for: trimmed, isChinese: hasChinese)
                                 }
                                 FloatingBubbleController.shared.markRefineFinished(
                                     engineBadge: badgeLabel,
-                                    finalPhase: "地道口语已就绪（其余风格暂跳过）"
+                                    finalPhase: learningChinese
+                                        ? "Colloquial ready (extra styles skipped)"
+                                        : "地道口语已就绪（其余风格暂跳过）"
                                 )
                             }
                         }
@@ -890,14 +941,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
 
                         if self.baselineDisplayedForCurrentRun {
                             self.activeRefining = false
-                            self.activeEngineBadge = "极速保底"
+                            self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                             FloatingBubbleController.shared.markRefineFinished(
-                                engineBadge: "极速保底",
-                                finalPhase: "AI 暂不可用，已由极速保底承接（\\(msg.prefix(24))）"
+                                engineBadge: self.activeEngineBadge,
+                                finalPhase: learningChinese
+                                    ? "AI unavailable, kept fast baseline (\\(msg.prefix(24)))"
+                                    : "AI 暂不可用，已由极速保底承接（\\(msg.prefix(24))）"
                             )
                         } else if immediate {
                             FloatingBubbleController.shared.showCompactError(
-                                text: "调用失败：\\(msg.prefix(52))",
+                                text: learningChinese ? "Error: \\(msg.prefix(52))" : "调用失败：\\(msg.prefix(52))",
                                 near: snapshot.inputBoxRect,
                                 onClose: { [weak self] in self?.dismissBubble() }
                             )
@@ -907,9 +960,13 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             } else {
-                // 英文语法检查与润色：流式透出思考过程，克制防过度纠错
+                // 语法检查与润色：英文辅助版检查英文，中文辅助版检查中文
                 let runningGrammar = Task<[BubbleCandidate], Error> {
-                    try await client.streamEnglishGrammar(trimmed, onProgress: forwardProgress)
+                    if learningChinese {
+                        return try await client.streamChineseGrammar(trimmed, onProgress: forwardProgress)
+                    } else {
+                        return try await client.streamEnglishGrammar(trimmed, onProgress: forwardProgress)
+                    }
                 }
 
                 self.refineTask = Task { @MainActor [weak self] in
@@ -927,14 +984,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                         guard !aiItems.isEmpty else {
                             if self.baselineDisplayedForCurrentRun {
                                 self.activeRefining = false
-                                self.activeEngineBadge = "极速保底"
+                                self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                                 FloatingBubbleController.shared.markRefineFinished(
-                                    engineBadge: "极速保底",
-                                    finalPhase: "AI 复核无额外语法问题（\\(totalElapsed)）"
+                                    engineBadge: self.activeEngineBadge,
+                                    finalPhase: learningChinese
+                                        ? "AI found no extra issues (\\(totalElapsed))"
+                                        : "AI 复核无额外语法问题（\\(totalElapsed)）"
                                 )
                             } else if immediate {
                                 FloatingBubbleController.shared.showCompactSuccess(
-                                    text: "英文表达很自然，无需修改",
+                                    text: learningChinese ? "Your Chinese looks natural!" : "英文表达很自然，无需修改",
                                     near: snapshot.inputBoxRect,
                                     onClose: { [weak self] in self?.dismissBubble() }
                                 )
@@ -966,7 +1025,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             )
                             FloatingBubbleController.shared.markRefineFinished(
                                 engineBadge: badgeLabel,
-                                finalPhase: "AI 语法分析完成（\\(totalElapsed)）"
+                                finalPhase: learningChinese ? "AI check complete (\\(totalElapsed))" : "AI 语法分析完成（\\(totalElapsed)）"
                             )
                         } else {
                             self.presentResults(
@@ -980,7 +1039,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
                             )
                             FloatingBubbleController.shared.markRefineFinished(
                                 engineBadge: badgeLabel,
-                                finalPhase: "AI 语法分析完成（\\(totalElapsed)）"
+                                finalPhase: learningChinese ? "AI check complete (\\(totalElapsed))" : "AI 语法分析完成（\\(totalElapsed)）"
                             )
                         }
                     } catch is CancellationError {
@@ -1003,14 +1062,16 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
 
                         if self.baselineDisplayedForCurrentRun {
                             self.activeRefining = false
-                            self.activeEngineBadge = "极速保底"
+                            self.activeEngineBadge = learningChinese ? "Fast Baseline" : "极速保底"
                             FloatingBubbleController.shared.markRefineFinished(
-                                engineBadge: "极速保底",
-                                finalPhase: "AI 暂不可用，已由极速保底承接（\\(msg.prefix(24))）"
+                                engineBadge: self.activeEngineBadge,
+                                finalPhase: learningChinese
+                                    ? "AI unavailable, kept fast baseline (\\(msg.prefix(24)))"
+                                    : "AI 暂不可用，已由极速保底承接（\\(msg.prefix(24))）"
                             )
                         } else if immediate {
                             FloatingBubbleController.shared.showCompactError(
-                                text: "调用失败：\\(msg.prefix(52))",
+                                text: learningChinese ? "Error: \\(msg.prefix(52))" : "调用失败：\\(msg.prefix(52))",
                                 near: snapshot.inputBoxRect,
                                 onClose: { [weak self] in self?.dismissBubble() }
                             )
@@ -1067,6 +1128,7 @@ final class LingoKeyAppDelegate: NSObject, NSApplicationDelegate {
             isGrammar: activeIsGrammar,
             isRefining: activeRefining,
             engineBadge: activeEngineBadge,
+            uiInEnglish: config.languageMode == .learnChinese,
             near: snapshot.inputBoxRect,
             onSelectTab: { [weak self] idx in
                 guard let self, self.selectedIndex != idx else { return }
@@ -1892,6 +1954,7 @@ final class GrammarlyCardModel: ObservableObject {
     @Published var selectedIndex: Int = 0
     @Published var isGrammar: Bool = false
     @Published var isRefiningWithAI: Bool = false
+    @Published var uiInEnglish: Bool = false
     @Published var engineBadge: String = "极速保底"
     @Published var width: CGFloat = 416
     @Published var streamPhase: String = ""
@@ -2227,6 +2290,7 @@ final class FloatingBubbleController {
         isGrammar: Bool,
         isRefining: Bool,
         engineBadge: String,
+        uiInEnglish: Bool = false,
         near inputBox: NSRect,
         onSelectTab: @escaping @MainActor (Int) -> Void,
         onAccept: @escaping @MainActor (Int) -> Void,
@@ -2243,6 +2307,7 @@ final class FloatingBubbleController {
         cardModel.selectedIndex = selectedIndex
         cardModel.isGrammar = isGrammar
         cardModel.isRefiningWithAI = isRefining
+        cardModel.uiInEnglish = uiInEnglish
         cardModel.engineBadge = engineBadge
         cardModel.width = targetWidth
         cardModel.onSelectTab = onSelectTab
@@ -2481,7 +2546,9 @@ struct GrammarlyPopoverCardView: View {
                     Circle()
                         .fill(accentColor)
                         .frame(width: 8, height: 8)
-                    Text(model.isGrammar ? "语法与地道润色" : "地道英文建议")
+                    Text(model.uiInEnglish
+                         ? (model.isGrammar ? "Chinese Polish" : "Natural Chinese")
+                         : (model.isGrammar ? "语法与地道润色" : "地道英文建议"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.primary)
                     if !model.engineBadge.isEmpty {
@@ -2560,10 +2627,14 @@ struct GrammarlyPopoverCardView: View {
 
                     if !model.isGrammar && model.isRefiningWithAI {
                         if model.candidates.count == 1 {
-                            let hasColloquial = model.candidates.first?.styleLabel == "地道口语"
+                            let firstLabel = model.candidates.first?.styleLabel ?? ""
+                            let hasColloquial = firstLabel == "地道口语" || firstLabel == "Colloquial"
+                            let ghostLabel = model.uiInEnglish
+                                ? (hasColloquial ? "Direct/Formal…" : "Colloquial…")
+                                : (hasColloquial ? "简洁/职场…" : "地道口语…")
                             HStack(spacing: 4) {
                                 ProgressView().controlSize(.mini).scaleEffect(0.62)
-                                Text(hasColloquial ? "简洁/职场…" : "地道口语…")
+                                Text(ghostLabel)
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundColor(.secondary)
                             }
@@ -2573,7 +2644,7 @@ struct GrammarlyPopoverCardView: View {
                         } else if model.candidates.count == 2 {
                             HStack(spacing: 4) {
                                 ProgressView().controlSize(.mini).scaleEffect(0.62)
-                                Text("职场专业…")
+                                Text(model.uiInEnglish ? "Formal…" : "职场专业…")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundColor(.secondary)
                             }
@@ -2633,7 +2704,9 @@ struct GrammarlyPopoverCardView: View {
                                 Image(systemName: "lightbulb.fill")
                                     .font(.system(size: 10))
                                     .foregroundColor(.orange)
-                                Text(model.isGrammar ? "为什么这么改" : "地道表达要点")
+                                Text(model.uiInEnglish
+                                     ? (model.isGrammar ? "Why this fix" : "Key takeaway")
+                                     : (model.isGrammar ? "为什么这么改" : "地道表达要点"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.secondary)
                             }
@@ -2667,7 +2740,7 @@ struct GrammarlyPopoverCardView: View {
                                         ProgressView()
                                             .controlSize(.mini)
                                             .scaleEffect(0.65)
-                                    } else if model.streamPhase.contains("暂不可用") || model.streamPhase.contains("跳过") {
+                                    } else if model.streamPhase.contains("暂不可用") || model.streamPhase.contains("跳过") || model.streamPhase.contains("unavailable") || model.streamPhase.contains("skipped") {
                                         Image(systemName: "exclamationmark.triangle.fill")
                                             .font(.system(size: 10))
                                             .foregroundColor(.orange)
@@ -2676,13 +2749,15 @@ struct GrammarlyPopoverCardView: View {
                                             .font(.system(size: 10))
                                             .foregroundColor(.grammarlyGreen)
                                     }
-                                    Text(model.streamPhase.isEmpty ? "AI 生成过程" : model.streamPhase)
+                                    Text(model.streamPhase.isEmpty ? (model.uiInEnglish ? "AI Process" : "AI 生成过程") : model.streamPhase)
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(model.isThinkingAI ? .orange : .secondary)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
                                     HStack(spacing: 3) {
-                                        Text(model.isProcessExpanded ? "收起过程" : "查看过程")
+                                        Text(model.uiInEnglish
+                                             ? (model.isProcessExpanded ? "Hide" : "Details")
+                                             : (model.isProcessExpanded ? "收起过程" : "查看过程"))
                                             .font(.system(size: 10.5))
                                         Image(systemName: model.isProcessExpanded ? "chevron.up" : "chevron.down")
                                             .font(.system(size: 9, weight: .semibold))
@@ -2727,11 +2802,11 @@ struct GrammarlyPopoverCardView: View {
 
             Divider().opacity(0.45)
 
-            // Grammarly 经典底部操作栏：翡翠绿主按钮「采纳替换」+「忽略」+ 快捷复制
+            // Grammarly 经典底部操作栏：翡翠绿主按钮「采纳替换 / Accept」+「忽略 / Dismiss」+ 快捷复制
             HStack(spacing: 8) {
                 Button(action: { model.onAccept?(model.selectedIndex) }) {
                     HStack(spacing: 6) {
-                        Text("采纳替换")
+                        Text(model.uiInEnglish ? "Accept" : "采纳替换")
                             .font(.system(size: 12.5, weight: .semibold))
                         Text("Tab")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -2751,7 +2826,7 @@ struct GrammarlyPopoverCardView: View {
                 .onHover { hovering in isHoveringAccept = hovering }
 
                 Button(action: { model.onClose?() }) {
-                    Text("忽略")
+                    Text(model.uiInEnglish ? "Dismiss" : "忽略")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 10)
@@ -2762,7 +2837,7 @@ struct GrammarlyPopoverCardView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("忽略并关闭 (Esc)")
+                .help(model.uiInEnglish ? "Dismiss (Esc)" : "忽略并关闭 (Esc)")
 
                 Spacer()
 
@@ -2780,7 +2855,7 @@ struct GrammarlyPopoverCardView: View {
                             Image(systemName: copiedJustNow ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 11, weight: .medium))
                             if copiedJustNow {
-                                Text("已复制")
+                                Text(model.uiInEnglish ? "Copied" : "已复制")
                                     .font(.system(size: 11, weight: .medium))
                             }
                         }
@@ -2790,7 +2865,7 @@ struct GrammarlyPopoverCardView: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color.subtleSurface))
                     }
                     .buttonStyle(.plain)
-                    .help("复制此句英文")
+                    .help(model.uiInEnglish ? "Copy suggestion" : "复制此句建议")
                 }
             }
             .padding(.horizontal, 14)
@@ -3029,18 +3104,19 @@ final class FastBaselineEngine: @unchecked Sendable {
         return (resultStr, Array(reasons.prefix(2)))
     }
 
-    /// 极速中文机翻保底（实测国内直连可用）：并发竞速 有道移动翻译（国内 ~150ms 秒出，支持中英混排）/ Google clients5 / Google gtx / MyMemory，谁先返回纯净英文立刻上屏
+    /// 极速中文→英文机翻保底（实测国内直连可用）：并发竞速 有道移动翻译 / Google clients5 / Google gtx / MyMemory
     func translateChineseBaseline(_ text: String) async -> [BubbleCandidate] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hit = getCached(trimmed) {
-            return [BubbleCandidate(english: hit, styleLabel: "简洁直接", nuance: "极速机翻保底", whyPoints: ["机器翻译秒出保底，AI 正在优先生成「地道口语」"])]
+        let cacheKey = "zh2en:\\(trimmed)"
+        if let hit = getCached(cacheKey) {
+            return [BubbleCandidate(english: hit, styleLabel: "简洁直接", nuance: "极速机翻保底", whyPoints: ["极速直译保底，可直接采纳或切换到右侧 AI 地道表达"])]
         }
 
         let translated: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask { await Self.fetchYoudaoMobile(trimmed) }
-            group.addTask { await Self.fetchGoogleClients5(trimmed) }
-            group.addTask { await Self.fetchGoogleGtx(trimmed) }
-            group.addTask { await Self.fetchMyMemory(trimmed) }
+            group.addTask { await Self.fetchYoudaoMobile(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchGoogleClients5(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchGoogleGtx(trimmed, toChinese: false) }
+            group.addTask { await Self.fetchMyMemory(trimmed, toChinese: false) }
 
             var partialFallback: String?
             for await result in group {
@@ -3062,8 +3138,40 @@ final class FastBaselineEngine: @unchecked Sendable {
         }
 
         guard let eng = translated else { return [] }
-        setCached(trimmed, value: eng)
+        setCached(cacheKey, value: eng)
         return [BubbleCandidate(english: eng, styleLabel: "简洁直接", nuance: "机器翻译保底 · 可直接采纳", whyPoints: ["极速直译保底，可直接采纳或切换到右侧 AI 地道表达"])]
+    }
+
+    /// 极速英文→中文机翻保底（中文辅助版 / Learn Chinese）：并发竞速 有道移动翻译 / Google / MyMemory，~150ms 秒出
+    func translateEnglishToChineseBaseline(_ text: String) async -> [BubbleCandidate] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = "en2zh:\\(trimmed)"
+        if let hit = getCached(cacheKey) {
+            return [BubbleCandidate(english: hit, styleLabel: "Direct", nuance: "Fast machine baseline", whyPoints: ["Instant baseline translation — switch to Colloquial for natural spoken Chinese."])]
+        }
+
+        let translated: String? = await withTaskGroup(of: String?.self) { group in
+            group.addTask { await Self.fetchYoudaoMobile(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchGoogleClients5(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchGoogleGtx(trimmed, toChinese: true) }
+            group.addTask { await Self.fetchMyMemory(trimmed, toChinese: true) }
+
+            for await result in group {
+                guard let valid = result?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !valid.isEmpty,
+                      valid != trimmed,
+                      valid.range(of: "\\\\p{Han}", options: .regularExpression) != nil else {
+                    continue
+                }
+                group.cancelAll()
+                return valid
+            }
+            return nil
+        }
+
+        guard let zh = translated else { return [] }
+        setCached(cacheKey, value: zh)
+        return [BubbleCandidate(english: zh, styleLabel: "Direct", nuance: "Fast machine baseline", whyPoints: ["Instant baseline translation — switch to Colloquial for natural spoken Chinese."])]
     }
 
     private static func urlEncodeQuery(_ text: String) -> String? {
@@ -3088,8 +3196,8 @@ final class FastBaselineEngine: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 有道移动版翻译（国内机房直连 ~150ms，免 Key 免 Token，原生支持中英混排）
-    private static func fetchYoudaoMobile(_ text: String) async -> String? {
+    /// 有道移动版翻译（国内机房直连 ~150ms，免 Key 免 Token，支持中英互译）
+    private static func fetchYoudaoMobile(_ text: String, toChinese: Bool) async -> String? {
         guard let encoded = urlEncodeQuery(text),
               let url = URL(string: "https://m.youdao.com/translate") else {
             return nil
@@ -3100,7 +3208,8 @@ final class FastBaselineEngine: @unchecked Sendable {
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         req.setValue("https://m.youdao.com/translate", forHTTPHeaderField: "Referer")
-        req.httpBody = "inputtext=\\(encoded)&type=AUTO".data(using: .utf8)
+        let typeParam = toChinese ? "EN2ZH_CN" : "AUTO"
+        req.httpBody = "inputtext=\\(encoded)&type=\\(typeParam)".data(using: .utf8)
 
         guard let (data, resp) = try? await fastSession.data(for: req),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -3120,14 +3229,15 @@ final class FastBaselineEngine: @unchecked Sendable {
         let parts = liMatches
             .map { decodeHTMLEntities((ulInner as NSString).substring(with: $0.range(at: 1))) }
             .filter { !$0.isEmpty }
-        let joined = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = parts.joined(separator: toChinese ? "" : " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
     }
 
     /// Google Chrome 扩展轻量通道（海外/代理环境下极快）
-    private static func fetchGoogleClients5(_ text: String) async -> String? {
+    private static func fetchGoogleClients5(_ text: String, toChinese: Bool) async -> String? {
+        let tl = toChinese ? "zh-CN" : "en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=en&q=\\(encoded)") else {
+              let url = URL(string: "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=\\(tl)&q=\\(encoded)") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -3149,9 +3259,10 @@ final class FastBaselineEngine: @unchecked Sendable {
         return nil
     }
 
-    private static func fetchMyMemory(_ text: String) async -> String? {
+    private static func fetchMyMemory(_ text: String, toChinese: Bool) async -> String? {
+        let pair = toChinese ? "en|zh-CN" : "zh-CN|en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://api.mymemory.translated.net/get?q=\\(encoded)&langpair=zh-CN|en") else {
+              let url = URL(string: "https://api.mymemory.translated.net/get?q=\\(encoded)&langpair=\\(pair)") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -3173,9 +3284,10 @@ final class FastBaselineEngine: @unchecked Sendable {
         return out
     }
 
-    private static func fetchGoogleGtx(_ text: String) async -> String? {
+    private static func fetchGoogleGtx(_ text: String, toChinese: Bool) async -> String? {
+        let tl = toChinese ? "zh-CN" : "en"
         guard let encoded = urlEncodeQuery(text),
-              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=\\(encoded)") else {
+              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=\\(tl)&dt=t&q=\\(encoded)") else {
             return nil
         }
         var req = URLRequest(url: url)
@@ -3244,14 +3356,14 @@ final class LLMClient: @unchecked Sendable {
     }
 
     func getCachedResult(for text: String, isChinese: Bool) -> [BubbleCandidate]? {
-        let key = "\\(isChinese ? "zh" : "en"):\\(currentModelName):\\(text)"
+        let key = "\\(config.languageMode.rawValue):\\(isChinese ? "zh" : "en"):\\(currentModelName):\\(text)"
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return cache[key]
     }
 
     func storeCachedResult(_ items: [BubbleCandidate], for text: String, isChinese: Bool) {
-        let key = "\\(isChinese ? "zh" : "en"):\\(currentModelName):\\(text)"
+        let key = "\\(config.languageMode.rawValue):\\(isChinese ? "zh" : "en"):\\(currentModelName):\\(text)"
         setCached(key, value: items)
     }
 
@@ -3294,96 +3406,142 @@ final class LLMClient: @unchecked Sendable {
         return (decoded.models ?? []).map { $0.name }
     }
 
-    /// 阶段 1 极速单条流式请求：只生成「地道口语」+ 1 条简短学习要点；预留充足 max_tokens 防止思考型模型被截断，并支持从思考流兜底捞取译文
+    /// 阶段 1 极速单条流式请求：只生成「地道口语 / Colloquial」+ 1 条简短学习要点；预留充足 max_tokens 防止思考型模型被截断，并支持从思考流兜底捞取译文
     func streamColloquialTranslation(
         _ text: String,
         contextBefore: String,
+        targetChinese: Bool = false,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> BubbleCandidate {
-        let prompt = """
-        Translate the text (including Chinese-English mixed text) into 1 natural everyday spoken English expression (地道口语).
-        Give 1 short Chinese teaching point in whyPoints (12-26 chars, use 「」 instead of ASCII quotes).
-        Keep reasoning ultra-brief (at most 1-2 short sentences) and output ONLY compact valid JSON immediately:
-        {"english":"...","whyPoints":["核心地道短语或语法为什么这样用"]}
-        Context: "\\(contextBefore.suffix(50))"
-        Text: "\\(text)"
-        """
+        let prompt: String
+        let stageLabel: String
+        if targetChinese {
+            prompt = """
+            Translate the English (or mixed) text into 1 natural everyday spoken Simplified Chinese expression (Colloquial).
+            Give 1 short English learning note with Pinyin in whyPoints (10-24 words, use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"translation":"...","whyPoints":["Pinyin & why native Chinese speakers say it this way"]}
+            Context: "\\(contextBefore.suffix(50))"
+            Text: "\\(text)"
+            """
+            stageLabel = "Generating Colloquial Chinese"
+        } else {
+            prompt = """
+            Translate the text (including Chinese-English mixed text) into 1 natural everyday spoken English expression (地道口语).
+            Give 1 short Chinese teaching point in whyPoints (12-26 chars, use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief (at most 1-2 short sentences) and output ONLY compact valid JSON immediately:
+            {"english":"...","whyPoints":["核心地道短语或语法为什么这样用"]}
+            Context: "\\(contextBefore.suffix(50))"
+            Text: "\\(text)"
+            """
+            stageLabel = "优先生成「地道口语」"
+        }
+
         let res = try await streamChatCompletion(
             prompt: prompt,
             maxTokens: 1800,
-            stageLabel: "优先生成「地道口语」",
+            stageLabel: stageLabel,
             onProgress: onProgress
         )
         let raw = res.content
-        let cleaned = Self.extractJsonObject(from: raw, expectedKey: "english")
+        let primaryKey = targetChinese ? "translation" : "english"
+        let cleaned = Self.extractJsonObject(from: raw, expectedKey: raw.contains(primaryKey) ? primaryKey : "english")
         struct SingleResp: Decodable {
+            let translation: String?
             let english: String?
             let whyPoints: [String]?
             let nuance: String?
         }
 
+        let styleTag = targetChinese ? "Colloquial" : "地道口语"
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(SingleResp.self, from: data),
-           let eng = decoded.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !eng.isEmpty {
+           let out = (decoded.translation ?? decoded.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !out.isEmpty {
             let pts = (decoded.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            let note = pts.first ?? (decoded.nuance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "自然地道口语表达")
-            return BubbleCandidate(english: eng, styleLabel: "地道口语", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+            let defaultNote = targetChinese ? "Natural everyday spoken Chinese" : "自然地道口语表达"
+            let note = pts.first ?? (decoded.nuance?.trimmingCharacters(in: .whitespacesAndNewlines) ?? defaultNote)
+            return BubbleCandidate(english: out, styleLabel: styleTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
         }
 
-        if let first = Self.fallbackParseCandidates(from: raw).first {
+        if let first = Self.fallbackParseCandidates(from: raw, targetChinese: targetChinese).first {
+            let defaultNote = targetChinese ? "AI natural Chinese phrasing" : "AI 地道口语表达"
             return BubbleCandidate(
                 english: first.english,
-                styleLabel: "地道口语",
-                nuance: first.nuance.isEmpty ? "AI 地道口语译文" : first.nuance,
-                whyPoints: first.whyPoints.isEmpty ? ["AI 地道口语表达"] : first.whyPoints
+                styleLabel: styleTag,
+                nuance: first.nuance.isEmpty ? defaultNote : first.nuance,
+                whyPoints: first.whyPoints.isEmpty ? [defaultNote] : first.whyPoints
             )
         }
 
-        // 若思考型模型把 token 全耗在 reasoning_content 导致 content 为空，自动从思考流尾部捞取成型的英文引号译文
-        if let rescued = Self.rescueQuotedEnglish(from: res.reasoning).first {
+        // 若思考型模型把 token 全耗在 reasoning_content 导致 content 为空，自动从思考流尾部捞取成型的目标语言译文
+        let rescuedList = targetChinese
+            ? Self.rescueQuotedChinese(from: res.reasoning)
+            : Self.rescueQuotedEnglish(from: res.reasoning)
+        if let rescued = rescuedList.first {
             return BubbleCandidate(
                 english: rescued,
-                styleLabel: "地道口语",
-                nuance: "AI 思考草稿提取 · 地道口语",
-                whyPoints: ["模型思考过程较长，已自动提取最自然的口语表达"]
+                styleLabel: styleTag,
+                nuance: targetChinese ? "Extracted from AI draft · Colloquial" : "AI 思考草稿提取 · 地道口语",
+                whyPoints: [targetChinese ? "Extracted the most natural spoken Chinese candidate" : "模型思考过程较长，已自动提取最自然的口语表达"]
             )
         }
 
         let combined = (raw + " " + res.reasoning).lowercased()
         if raw.contains("抱歉") || raw.contains("无法") || raw.contains("敏感") || combined.contains("cannot assist") || combined.contains("i'm sorry") {
-            throw NSError(domain: "LingoKey", code: 451, userInfo: [NSLocalizedDescriptionKey: "触发模型安全过滤，可改用本地 Ollama"])
+            throw NSError(domain: "LingoKey", code: 451, userInfo: [NSLocalizedDescriptionKey: targetChinese ? "Blocked by model safety filter; try local Ollama" : "触发模型安全过滤，可改用本地 Ollama"])
         }
-        throw NSError(domain: "LingoKey", code: 422, userInfo: [NSLocalizedDescriptionKey: "模型返回格式异常，请重试或换轻量模型"])
+        throw NSError(domain: "LingoKey", code: 422, userInfo: [NSLocalizedDescriptionKey: targetChinese ? "Unexpected model format, please retry" : "模型返回格式异常，请重试或换轻量模型"])
     }
 
-    /// 阶段 2 后台异步补充：在地道口语已展示后，慢慢补充优化「简洁直接」与「职场专业」
+    /// 阶段 2 后台异步补充：在地道口语已展示后，慢慢补充优化「简洁直接 / Direct」与「职场专业 / Formal」
     func streamConciseAndProTranslations(
         _ text: String,
         colloquial: String,
         contextBefore: String,
+        targetChinese: Bool = false,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> (concise: BubbleCandidate?, pro: BubbleCandidate?) {
-        let prompt = """
-        Spoken version already generated: "\\(colloquial)"
-        Now translate the original text into 2 distinct English styles (do not repeat the spoken version verbatim):
-        1) concise (简洁直接): ultra-short, punchy, direct
-        2) pro (职场专业): polite, polished, workplace-ready
-        Give 1 short Chinese note for each (use 「」 instead of ASCII quotes).
-        Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
-        {"concise":{"english":"...","whyPoints":["..."]},"pro":{"english":"...","whyPoints":["..."]}}
-        Context: "\\(contextBefore.suffix(50))"
-        Text: "\\(text)"
-        """
+        let prompt: String
+        let stageLabel: String
+        if targetChinese {
+            prompt = """
+            Spoken Chinese version already generated: "\\(colloquial)"
+            Now translate the original text into 2 distinct Simplified Chinese styles (do not repeat the spoken version verbatim):
+            1) concise (Direct): short, clear, direct everyday Chinese
+            2) pro (Formal): polite, polished, workplace-ready Chinese
+            Give 1 short English note with Pinyin for each (use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"concise":{"translation":"...","whyPoints":["Pinyin & nuance"]},"pro":{"translation":"...","whyPoints":["Pinyin & nuance"]}}
+            Context: "\\(contextBefore.suffix(50))"
+            Text: "\\(text)"
+            """
+            stageLabel = "Adding Direct & Formal"
+        } else {
+            prompt = """
+            Spoken version already generated: "\\(colloquial)"
+            Now translate the original text into 2 distinct English styles (do not repeat the spoken version verbatim):
+            1) concise (简洁直接): ultra-short, punchy, direct
+            2) pro (职场专业): polite, polished, workplace-ready
+            Give 1 short Chinese note for each (use 「」 instead of ASCII quotes).
+            Keep reasoning ultra-brief and output ONLY compact valid JSON immediately:
+            {"concise":{"english":"...","whyPoints":["..."]},"pro":{"english":"...","whyPoints":["..."]}}
+            Context: "\\(contextBefore.suffix(50))"
+            Text: "\\(text)"
+            """
+            stageLabel = "后台补充「简洁/职场」"
+        }
+
         let res = try await streamChatCompletion(
             prompt: prompt,
             maxTokens: 2200,
-            stageLabel: "后台补充「简洁/职场」",
+            stageLabel: stageLabel,
             onProgress: onProgress
         )
         let raw = res.content
         let cleaned = Self.extractJsonObject(from: raw, expectedKey: "concise")
         struct Item: Decodable {
+            let translation: String?
             let english: String?
             let whyPoints: [String]?
             let nuance: String?
@@ -3393,6 +3551,8 @@ final class LLMClient: @unchecked Sendable {
             let pro: Item?
         }
 
+        let conciseTag = targetChinese ? "Direct" : "简洁直接"
+        let proTag = targetChinese ? "Formal" : "职场专业"
         let colNorm = Self.normalizedForDiff(colloquial)
         var conciseCand: BubbleCandidate?
         var proCand: BubbleCandidate?
@@ -3400,54 +3560,85 @@ final class LLMClient: @unchecked Sendable {
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(PairResp.self, from: data) {
             if let c = decoded.concise,
-               let eng = c.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !eng.isEmpty {
+               let out = (c.translation ?? c.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !out.isEmpty {
                 let pts = (c.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                let note = pts.first ?? (c.nuance ?? "更简短直接的表达")
-                conciseCand = BubbleCandidate(english: eng, styleLabel: "简洁直接", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+                let fallbackNote = targetChinese ? "Short, clear, direct Chinese" : "更简短直接的表达"
+                let note = pts.first ?? (c.nuance ?? fallbackNote)
+                conciseCand = BubbleCandidate(english: out, styleLabel: conciseTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
             }
             if let p = decoded.pro,
-               let eng = p.english?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !eng.isEmpty,
-               Self.normalizedForDiff(eng) != colNorm {
+               let out = (p.translation ?? p.english)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !out.isEmpty,
+               Self.normalizedForDiff(out) != colNorm {
                 let pts = (p.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                let note = pts.first ?? (p.nuance ?? "更得体专业的职场表达")
-                proCand = BubbleCandidate(english: eng, styleLabel: "职场专业", nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
+                let fallbackNote = targetChinese ? "Polite, workplace-ready Chinese" : "更得体专业的职场表达"
+                let note = pts.first ?? (p.nuance ?? fallbackNote)
+                proCand = BubbleCandidate(english: out, styleLabel: proTag, nuance: note, whyPoints: pts.isEmpty ? [note] : pts)
             }
         } else {
-            let rescued = Self.fallbackParseCandidates(from: raw)
+            let rescued = Self.fallbackParseCandidates(from: raw, targetChinese: targetChinese)
             if let first = rescued.first {
-                conciseCand = BubbleCandidate(english: first.english, styleLabel: "简洁直接", nuance: "简洁直接表达", whyPoints: ["精简表达，直达重点"])
+                conciseCand = BubbleCandidate(
+                    english: first.english,
+                    styleLabel: conciseTag,
+                    nuance: targetChinese ? "Short & direct phrasing" : "简洁直接表达",
+                    whyPoints: [targetChinese ? "Concise and straight to the point" : "精简表达，直达重点"]
+                )
             }
             if rescued.count >= 2 && Self.normalizedForDiff(rescued[1].english) != colNorm {
-                proCand = BubbleCandidate(english: rescued[1].english, styleLabel: "职场专业", nuance: "得体职场表达", whyPoints: ["更适合正式沟通或邮件"])
+                proCand = BubbleCandidate(
+                    english: rescued[1].english,
+                    styleLabel: proTag,
+                    nuance: targetChinese ? "Polite formal phrasing" : "得体职场表达",
+                    whyPoints: [targetChinese ? "Polished tone for work or emails" : "更适合正式沟通或邮件"]
+                )
             }
             if conciseCand == nil && proCand == nil && !res.reasoning.isEmpty {
-                let fromThink = Self.rescueQuotedEnglish(from: res.reasoning).filter { Self.normalizedForDiff($0) != colNorm }
+                let rawThink = targetChinese
+                    ? Self.rescueQuotedChinese(from: res.reasoning)
+                    : Self.rescueQuotedEnglish(from: res.reasoning)
+                let fromThink = rawThink.filter { Self.normalizedForDiff($0) != colNorm }
                 if let first = fromThink.first {
-                    conciseCand = BubbleCandidate(english: first, styleLabel: "简洁直接", nuance: "精简直接表达", whyPoints: ["更简短直接的表达"])
+                    conciseCand = BubbleCandidate(
+                        english: first,
+                        styleLabel: conciseTag,
+                        nuance: targetChinese ? "Short & direct phrasing" : "精简直接表达",
+                        whyPoints: [targetChinese ? "Concise and direct expression" : "更简短直接的表达"]
+                    )
                 }
                 if fromThink.count >= 2 {
-                    proCand = BubbleCandidate(english: fromThink[1], styleLabel: "职场专业", nuance: "得体职场表达", whyPoints: ["更适合正式沟通"])
+                    proCand = BubbleCandidate(
+                        english: fromThink[1],
+                        styleLabel: proTag,
+                        nuance: targetChinese ? "Polite formal phrasing" : "得体职场表达",
+                        whyPoints: [targetChinese ? "Better suited for formal messages" : "更适合正式沟通"]
+                    )
                 }
             }
         }
         return (concise: conciseCand, pro: proCand)
     }
 
-    /// 兼容设置页「测速」调用的单次测试接口（只生成单条地道口语，测速更贴近真实首字体验）
+    /// 兼容设置页「测速」调用的单次测试接口（英文辅助版）
     func translateChinese(_ text: String, contextBefore: String) async throws -> [BubbleCandidate] {
         if let hit = getCachedResult(for: text, isChinese: true) { return hit }
-        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore) { _ in }
+        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore, targetChinese: false) { _ in }
         return [single]
     }
 
-    /// 流式英文语法检查与地道润色（克制防过度纠错 + 实时透出思考/生成过程）
+    /// 设置页「测速」调用接口（中文辅助版：英文 → 地道中文）
+    func translateEnglishToChinese(_ text: String, contextBefore: String) async throws -> [BubbleCandidate] {
+        if let hit = getCachedResult(for: text, isChinese: false) { return hit }
+        let single = try await streamColloquialTranslation(text, contextBefore: contextBefore, targetChinese: true) { _ in }
+        return [single]
+    }
+
+    /// 流式英文语法检查与地道润色（英文辅助版：克制防过度纠错 + 实时透出思考/生成过程）
     func streamEnglishGrammar(
         _ text: String,
         onProgress: @escaping @Sendable (AIStreamProgress) -> Void
     ) async throws -> [BubbleCandidate] {
-        let cacheKey = "en:\\(currentModelName):\\(text)"
         if let hit = getCachedResult(for: text, isChinese: false) { return hit }
 
         let prompt = """
@@ -3479,7 +3670,7 @@ final class LLMClient: @unchecked Sendable {
         if let data = cleaned.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(Resp.self, from: data) {
             if decoded.hasError == false {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
             let fixed = (decoded.correctedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3498,22 +3689,96 @@ final class LLMClient: @unchecked Sendable {
                 items.append(BubbleCandidate(english: upgrade, styleLabel: "更地道表达", nuance: upWhy.first ?? "", whyPoints: upWhy))
             }
             if items.isEmpty {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
         } else {
             if raw.contains("\\"hasError\\":false") || raw.contains("\\"hasError\\": false") {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
-            items = Self.fallbackParseGrammar(from: raw, original: text)
+            items = Self.fallbackParseGrammar(from: raw, original: text, targetChinese: false)
             if items.isEmpty {
-                setCached(cacheKey, value: [])
+                storeCachedResult([], for: text, isChinese: false)
                 return []
             }
         }
 
-        setCached(cacheKey, value: items)
+        storeCachedResult(items, for: text, isChinese: false)
+        return items
+    }
+
+    /// 流式中文语法与地道润色（中文辅助版：帮助英文母语者把中文写自然，要点用英文 + 拼音解释）
+    func streamChineseGrammar(
+        _ text: String,
+        onProgress: @escaping @Sendable (AIStreamProgress) -> Void
+    ) async throws -> [BubbleCandidate] {
+        if let hit = getCachedResult(for: text, isChinese: true) { return hit }
+
+        let prompt = """
+        Act as a restrained, practical Mandarin Chinese tutor for English speakers.
+        STRICT RULE: Check ONLY genuine Chinese grammar mistakes, wrong measure words/particles (的/得/地/了/过), awkward word order, or obvious English-to-Chinese translationese.
+        If the Chinese text is ALREADY natural and idiomatic (including casual chat), you MUST return {"hasError":false} and DO NOT rewrite or nitpick!
+        Keep reasoning ultra-brief and return valid JSON only (use 「」 instead of ASCII quotes inside notes):
+        {"hasError":true,"correctedText":"minimal natural Simplified Chinese fix","nativeUpgrade":"optional more idiomatic Chinese if clearly better","whyPoints":["Short English explanation with Pinyin (10-24 words)"]}
+        Text: "\\(text)"
+        """
+        let res = try await streamChatCompletion(
+            prompt: prompt,
+            maxTokens: 1800,
+            stageLabel: "Checking Chinese naturalness",
+            onProgress: onProgress
+        )
+        let raw = res.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? res.reasoning : res.content
+        let cleaned = Self.extractJsonObject(from: raw, expectedKey: "hasError")
+        struct Resp: Decodable {
+            let hasError: Bool?
+            let correctedText: String?
+            let nativeUpgrade: String?
+            let whyPoints: [String]?
+            let summary: String?
+            let nativeUpgradeNote: String?
+        }
+
+        var items: [BubbleCandidate] = []
+        if let data = cleaned.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(Resp.self, from: data) {
+            if decoded.hasError == false {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+            let fixed = (decoded.correctedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let upgrade = (decoded.nativeUpgrade ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let points = (decoded.whyPoints ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let fallbackWhy = (decoded.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveWhy = !points.isEmpty ? points : (fallbackWhy.isEmpty ? ["Fixed grammar or unnatural word order"] : [fallbackWhy])
+
+            let origNorm = Self.normalizedForDiff(text)
+            if !fixed.isEmpty && Self.normalizedForDiff(fixed) != origNorm {
+                items.append(BubbleCandidate(english: fixed, styleLabel: "Grammar Fix", nuance: effectiveWhy.first ?? "", whyPoints: effectiveWhy))
+            }
+            if !upgrade.isEmpty && Self.normalizedForDiff(upgrade) != origNorm && Self.normalizedForDiff(upgrade) != Self.normalizedForDiff(fixed) {
+                let upNote = (decoded.nativeUpgradeNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let upWhy = !upNote.isEmpty ? [upNote] : effectiveWhy
+                items.append(BubbleCandidate(english: upgrade, styleLabel: "More Native", nuance: upWhy.first ?? "", whyPoints: upWhy))
+            }
+            if items.isEmpty {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+        } else {
+            if raw.contains("\\"hasError\\":false") || raw.contains("\\"hasError\\": false") {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+            items = Self.fallbackParseGrammar(from: raw, original: text, targetChinese: true)
+            if items.isEmpty {
+                storeCachedResult([], for: text, isChinese: true)
+                return []
+            }
+        }
+
+        storeCachedResult(items, for: text, isChinese: true)
         return items
     }
 
@@ -3618,7 +3883,7 @@ final class LLMClient: @unchecked Sendable {
             "max_tokens": maxTokens,
             "stream": true,
             "messages": [
-                ["role": "system", "content": "Fast, restrained macOS English tutor. Output compact valid JSON immediately. No thinking steps, no markdown, never over-correct already-natural English."],
+                ["role": "system", "content": "Fast, restrained macOS bilingual tutor (English & Simplified Chinese). Output compact valid JSON immediately. No thinking steps, no markdown, never over-correct already-natural text."],
                 ["role": "user", "content": prompt]
             ]
         ]
@@ -3768,7 +4033,7 @@ final class LLMClient: @unchecked Sendable {
                 "num_predict": maxTokens
             ],
             "messages": [
-                ["role": "system", "content": "Fast, restrained macOS English tutor. Output compact valid JSON immediately. Never over-correct already-natural English."],
+                ["role": "system", "content": "Fast, restrained macOS bilingual tutor (English & Simplified Chinese). Output compact valid JSON immediately. Never over-correct already-natural text."],
                 ["role": "user", "content": prompt]
             ]
         ]
@@ -3882,6 +4147,35 @@ final class LLMClient: @unchecked Sendable {
         return results
     }
 
+    /// 思考流截断兜底（中文辅助版）：从 reasoning 尾部逆向提取带引号的成型中文译文
+    private static func rescueQuotedChinese(from reasoning: String) -> [String] {
+        guard !reasoning.isEmpty else { return [] }
+        let jsonRescued = fallbackParseCandidates(from: reasoning, targetChinese: true).map { $0.english }
+        if !jsonRescued.isEmpty { return jsonRescued }
+
+        guard let quoteRegex = try? NSRegularExpression(pattern: "[\\"「“]([^\\"」”\\\\n]{2,120})[\\"」”]") else {
+            return []
+        }
+        let ns = reasoning as NSString
+        let matches = quoteRegex.matches(in: reasoning, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<String>()
+        var results: [String] = []
+
+        for m in matches.reversed() {
+            let candidate = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasHan = candidate.range(of: "\\\\p{Han}", options: .regularExpression) != nil
+            if hasHan && candidate.count >= 2 && !candidate.contains("JSON") {
+                let norm = normalizedForDiff(candidate)
+                if !seen.contains(norm) {
+                    seen.insert(norm)
+                    results.append(candidate)
+                    if results.count >= 3 { break }
+                }
+            }
+        }
+        return results
+    }
+
     private static func extractJsonObject(from raw: String, expectedKey: String) -> String {
         var text = raw
         if let regex = try? NSRegularExpression(pattern: "<think>[\\\\s\\\\S]*?</think>", options: [.caseInsensitive]) {
@@ -3939,27 +4233,28 @@ final class LLMClient: @unchecked Sendable {
         return text
     }
 
-    private static func fallbackParseCandidates(from raw: String) -> [BubbleCandidate] {
-        let defaultLabels = ["地道口语", "简洁直接", "职场专业"]
+    private static func fallbackParseCandidates(from raw: String, targetChinese: Bool = false) -> [BubbleCandidate] {
+        let defaultLabels = targetChinese ? ["Colloquial", "Direct", "Formal"] : ["地道口语", "简洁直接", "职场专业"]
+        let defaultNuance = targetChinese ? "Natural Chinese expression" : "地道自然表达"
         var out: [BubbleCandidate] = []
 
-        // 兜底 1：从破损/截断 JSON 中正则捞出 english 字段
-        if let engRegex = try? NSRegularExpression(pattern: "\\"english\\"\\\\s*:\\\\s*\\"((?:\\\\\\\\.|[^\\"\\\\\\\\])*)\\"") {
+        // 兜底 1：从破损/截断 JSON 中正则捞出 translation / english 字段
+        if let valRegex = try? NSRegularExpression(pattern: "\\"(?:translation|english)\\"\\\\s*:\\\\s*\\"((?:\\\\\\\\.|[^\\"\\\\\\\\])*)\\"") {
             let ns = raw as NSString
-            let matches = engRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+            let matches = valRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
             for (idx, m) in matches.prefix(3).enumerated() {
                 let val = ns.substring(with: m.range(at: 1))
                     .replacingOccurrences(of: "\\\\\\"", with: "\\"")
                     .replacingOccurrences(of: "\\\\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !val.isEmpty {
-                    out.append(BubbleCandidate(english: val, styleLabel: defaultLabels[min(idx, defaultLabels.count - 1)], nuance: "地道自然表达"))
+                    out.append(BubbleCandidate(english: val, styleLabel: defaultLabels[min(idx, defaultLabels.count - 1)], nuance: defaultNuance))
                 }
             }
         }
         if !out.isEmpty { return out }
 
-        // 兜底 2：若模型无视 JSON 要求直接输出了编号英文列表或纯英文译文，剥离 <think> 后按行挽救
+        // 兜底 2：若模型无视 JSON 要求直接输出了编号列表或纯译文，剥离 <think> 后按行挽救
         var stripped = raw
         if let regex = try? NSRegularExpression(pattern: "<think>[\\\\s\\\\S]*?</think>", options: [.caseInsensitive]) {
             stripped = regex.stringByReplacingMatches(in: stripped, range: NSRange(location: 0, length: (stripped as NSString).length), withTemplate: "")
@@ -3979,15 +4274,22 @@ final class LLMClient: @unchecked Sendable {
             let hasHan = s.range(of: "\\\\p{Han}", options: .regularExpression) != nil
             let lower = s.lowercased()
             let looksRefusal = lower.contains("i'm sorry") || lower.contains("cannot assist") || lower.contains("can't assist") || lower.contains("inappropriate")
-            if hasEnglish && !hasHan && !looksRefusal && s.count >= 4 && s.count <= 260 {
-                out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI 自然译文"))
-                if out.count >= 3 { break }
+            if targetChinese {
+                if hasHan && !looksRefusal && s.count >= 2 && s.count <= 200 {
+                    out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI natural Chinese"))
+                    if out.count >= 3 { break }
+                }
+            } else {
+                if hasEnglish && !hasHan && !looksRefusal && s.count >= 4 && s.count <= 260 {
+                    out.append(BubbleCandidate(english: s, styleLabel: defaultLabels[min(out.count, defaultLabels.count - 1)], nuance: "AI 自然译文"))
+                    if out.count >= 3 { break }
+                }
             }
         }
         return out
     }
 
-    private static func fallbackParseGrammar(from raw: String, original: String) -> [BubbleCandidate] {
+    private static func fallbackParseGrammar(from raw: String, original: String, targetChinese: Bool = false) -> [BubbleCandidate] {
         func extractField(_ name: String) -> String? {
             guard let regex = try? NSRegularExpression(pattern: "\\"\\(name)\\"\\\\s*:\\\\s*\\"((?:\\\\\\\\.|[^\\"\\\\\\\\])*)\\"") else {
                 return nil
@@ -4002,12 +4304,12 @@ final class LLMClient: @unchecked Sendable {
         let origNorm = normalizedForDiff(original)
         var items: [BubbleCandidate] = []
         if let fixed = extractField("correctedText"), normalizedForDiff(fixed) != origNorm {
-            let note = extractField("summary") ?? "修正语法与中式表达"
-            items.append(BubbleCandidate(english: fixed, styleLabel: "语法修正", nuance: note, whyPoints: [note]))
+            let note = extractField("summary") ?? (targetChinese ? "Fixed grammar & word order" : "修正语法与中式表达")
+            items.append(BubbleCandidate(english: fixed, styleLabel: targetChinese ? "Grammar Fix" : "语法修正", nuance: note, whyPoints: [note]))
         }
         if let up = extractField("nativeUpgrade"), normalizedForDiff(up) != origNorm, up != items.first?.english {
-            let note = extractField("nativeUpgradeNote") ?? "更自然的母语表达"
-            items.append(BubbleCandidate(english: up, styleLabel: "更地道表达", nuance: note, whyPoints: [note]))
+            let note = extractField("nativeUpgradeNote") ?? (targetChinese ? "More idiomatic Chinese" : "更自然的母语表达")
+            items.append(BubbleCandidate(english: up, styleLabel: targetChinese ? "More Native" : "更地道表达", nuance: note, whyPoints: [note]))
         }
         return items
     }
@@ -4022,6 +4324,34 @@ final class LLMClient: @unchecked Sendable {
     content: `import Cocoa
 import SwiftUI
 import ApplicationServices
+
+enum AssistantLanguageMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case learnEnglish
+    case learnChinese
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .learnEnglish: return "英文辅助版（学英语）"
+        case .learnChinese: return "中文辅助版 (Learn Chinese)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .learnEnglish: return "输入中文 → 地道英文 · 输入英文 → 语法纠错"
+        case .learnChinese: return "Type English → Natural Chinese · Chinese Polish"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .learnEnglish: return "中 → EN"
+        case .learnChinese: return "EN → 中"
+        }
+    }
+}
 
 enum LLMProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case ollama
@@ -4083,6 +4413,7 @@ enum LLMProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 struct LingoKeyConfig: Codable, Sendable, Equatable {
+    var languageMode: AssistantLanguageMode = .learnEnglish
     var enableFastBaseline: Bool = true
     var enableLLMRefine: Bool = true
     var disableThinking: Bool = true
@@ -4099,6 +4430,7 @@ struct LingoKeyConfig: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        languageMode = try c.decodeIfPresent(AssistantLanguageMode.self, forKey: .languageMode) ?? .learnEnglish
         enableFastBaseline = try c.decodeIfPresent(Bool.self, forKey: .enableFastBaseline) ?? true
         enableLLMRefine = try c.decodeIfPresent(Bool.self, forKey: .enableLLMRefine) ?? true
         disableThinking = try c.decodeIfPresent(Bool.self, forKey: .disableThinking) ?? true
@@ -4197,12 +4529,12 @@ final class SettingsWindowController {
         }
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 655),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 705),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "LingoKey 偏好设置与模型配置"
+        win.title = "LingoKey 偏好设置与双语模式"
         win.isReleasedWhenClosed = false
         win.center()
         win.contentView = hosting
@@ -4238,11 +4570,16 @@ struct LingoKeySettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // 顶部标题与权限状态
-                    HStack {
+                    HStack(spacing: 12) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 42, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("LingoKey 英语助手设置")
+                            Text("LingoKey 双语助手设置")
                                 .font(.system(size: 18, weight: .semibold))
-                            Text("极速机器翻译保底 + 并行大模型深度润色，支持本机 Ollama 离线运行")
+                            Text("支持英文辅助版 / 中文辅助版一键切换，极速保底 + 大模型深度润色")
                                 .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                         }
@@ -4259,6 +4596,53 @@ struct LingoKeySettingsView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+                    }
+
+                    // 区块 0：辅助语言模式（英文辅助版 / 中文辅助版二选一）
+                    settingsCard(title: "辅助语言模式（二选一 · 菜单栏 ⌘L 也可随时切换）") {
+                        HStack(spacing: 10) {
+                            ForEach(AssistantLanguageMode.allCases) { mode in
+                                let selected = draft.languageMode == mode
+                                Button(action: { draft.languageMode = mode }) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 6) {
+                                            Text(mode.badge)
+                                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                                .foregroundColor(selected ? .white : brandGreen)
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2.5)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5)
+                                                        .fill(selected ? brandGreen : brandGreen.opacity(0.12))
+                                                )
+                                            Spacer()
+                                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(selected ? brandGreen : .secondary.opacity(0.45))
+                                        }
+                                        Text(mode.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text(mode.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(11)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .fill(selected ? brandGreen.opacity(0.09) : Color.primary.opacity(0.03))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9)
+                                                    .stroke(selected ? brandGreen : Color.primary.opacity(0.1), lineWidth: selected ? 1.5 : 0.8)
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     // 区块 1：速度与交互策略
@@ -4428,7 +4812,7 @@ struct LingoKeySettingsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 560, height: 655)
+        .frame(width: 560, height: 705)
         .onAppear {
             if draft.provider == .ollama {
                 scanOllamaModels()
@@ -4651,15 +5035,20 @@ struct LingoKeySettingsView: View {
         let snapshotCfg = draft
         let client = LLMClient(config: snapshotCfg)
         let baseline = FastBaselineEngine()
+        let isZhMode = snapshotCfg.languageMode == .learnChinese
         Task { @MainActor in
             let t0 = Date()
-            let baseItems = await baseline.translateChineseBaseline("这个新版本反应特别快")
+            let baseItems = isZhMode
+                ? await baseline.translateEnglishToChineseBaseline("This new version responds super fast")
+                : await baseline.translateChineseBaseline("这个新版本反应特别快")
             let baseMs = Int(Date().timeIntervalSince(t0) * 1000)
             let baseSummary = baseItems.first.map { "极速保底 \\(baseMs)ms（\\($0.english)）" } ?? "极速保底未连通"
 
             let t1 = Date()
             do {
-                let items = try await client.translateChinese("太厉害了", contextBefore: "")
+                let items = isZhMode
+                    ? try await client.translateEnglishToChinese("That's awesome!", contextBefore: "")
+                    : try await client.translateChinese("太厉害了", contextBefore: "")
                 let ms = Int(Date().timeIntervalSince(t1) * 1000)
                 let sample = items.first?.english ?? "OK"
                 testSucceeded = true
@@ -4697,9 +5086,27 @@ swift build -c release
 APP_BUNDLE="LingoKey.app"
 pkill -x LingoKeyMac 2>/dev/null || true
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp ".build/release/LingoKeyMac" "$APP_BUNDLE/Contents/MacOS/LingoKeyMac"
+
+if [ -f "Assets/AppIcon.png" ]; then
+  ICONSET_DIR=".build/AppIcon.iconset"
+  rm -rf "$ICONSET_DIR"
+  mkdir -p "$ICONSET_DIR"
+  sips -z 16 16     "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
+  sips -z 32 32     "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
+  sips -z 32 32     "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
+  sips -z 64 64     "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
+  sips -z 128 128   "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
+  sips -z 256 256   "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256   "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
+  sips -z 512 512   "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512   "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
+  sips -z 1024 1024 "Assets/AppIcon.png" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+  rm -rf "$ICONSET_DIR"
+fi
 
 cat <<'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -4714,8 +5121,12 @@ cat <<'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
     <string>LingoKey</string>
     <key>CFBundleExecutable</key>
     <string>LingoKeyMac</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleVersion</key>
-    <string>1.5</string>
+    <string>1.6</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAppTransportSecurity</key>
@@ -4729,6 +5140,7 @@ cat <<'PLIST' > "$APP_BUNDLE/Contents/Info.plist"
 </plist>
 PLIST
 
+touch "$APP_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 echo ""

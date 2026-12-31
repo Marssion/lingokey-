@@ -107,6 +107,7 @@ final class GrammarlyCardModel: ObservableObject {
     @Published var selectedIndex: Int = 0
     @Published var isGrammar: Bool = false
     @Published var isRefiningWithAI: Bool = false
+    @Published var uiInEnglish: Bool = false
     @Published var engineBadge: String = "极速保底"
     @Published var width: CGFloat = 416
     @Published var streamPhase: String = ""
@@ -442,6 +443,7 @@ final class FloatingBubbleController {
         isGrammar: Bool,
         isRefining: Bool,
         engineBadge: String,
+        uiInEnglish: Bool = false,
         near inputBox: NSRect,
         onSelectTab: @escaping @MainActor (Int) -> Void,
         onAccept: @escaping @MainActor (Int) -> Void,
@@ -458,6 +460,7 @@ final class FloatingBubbleController {
         cardModel.selectedIndex = selectedIndex
         cardModel.isGrammar = isGrammar
         cardModel.isRefiningWithAI = isRefining
+        cardModel.uiInEnglish = uiInEnglish
         cardModel.engineBadge = engineBadge
         cardModel.width = targetWidth
         cardModel.onSelectTab = onSelectTab
@@ -696,7 +699,9 @@ struct GrammarlyPopoverCardView: View {
                     Circle()
                         .fill(accentColor)
                         .frame(width: 8, height: 8)
-                    Text(model.isGrammar ? "语法与地道润色" : "地道英文建议")
+                    Text(model.uiInEnglish
+                         ? (model.isGrammar ? "Chinese Polish" : "Natural Chinese")
+                         : (model.isGrammar ? "语法与地道润色" : "地道英文建议"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.primary)
                     if !model.engineBadge.isEmpty {
@@ -775,10 +780,14 @@ struct GrammarlyPopoverCardView: View {
 
                     if !model.isGrammar && model.isRefiningWithAI {
                         if model.candidates.count == 1 {
-                            let hasColloquial = model.candidates.first?.styleLabel == "地道口语"
+                            let firstLabel = model.candidates.first?.styleLabel ?? ""
+                            let hasColloquial = firstLabel == "地道口语" || firstLabel == "Colloquial"
+                            let ghostLabel = model.uiInEnglish
+                                ? (hasColloquial ? "Direct/Formal…" : "Colloquial…")
+                                : (hasColloquial ? "简洁/职场…" : "地道口语…")
                             HStack(spacing: 4) {
                                 ProgressView().controlSize(.mini).scaleEffect(0.62)
-                                Text(hasColloquial ? "简洁/职场…" : "地道口语…")
+                                Text(ghostLabel)
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundColor(.secondary)
                             }
@@ -788,7 +797,7 @@ struct GrammarlyPopoverCardView: View {
                         } else if model.candidates.count == 2 {
                             HStack(spacing: 4) {
                                 ProgressView().controlSize(.mini).scaleEffect(0.62)
-                                Text("职场专业…")
+                                Text(model.uiInEnglish ? "Formal…" : "职场专业…")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundColor(.secondary)
                             }
@@ -848,7 +857,9 @@ struct GrammarlyPopoverCardView: View {
                                 Image(systemName: "lightbulb.fill")
                                     .font(.system(size: 10))
                                     .foregroundColor(.orange)
-                                Text(model.isGrammar ? "为什么这么改" : "地道表达要点")
+                                Text(model.uiInEnglish
+                                     ? (model.isGrammar ? "Why this fix" : "Key takeaway")
+                                     : (model.isGrammar ? "为什么这么改" : "地道表达要点"))
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.secondary)
                             }
@@ -882,7 +893,7 @@ struct GrammarlyPopoverCardView: View {
                                         ProgressView()
                                             .controlSize(.mini)
                                             .scaleEffect(0.65)
-                                    } else if model.streamPhase.contains("暂不可用") || model.streamPhase.contains("跳过") {
+                                    } else if model.streamPhase.contains("暂不可用") || model.streamPhase.contains("跳过") || model.streamPhase.contains("unavailable") || model.streamPhase.contains("skipped") {
                                         Image(systemName: "exclamationmark.triangle.fill")
                                             .font(.system(size: 10))
                                             .foregroundColor(.orange)
@@ -891,13 +902,15 @@ struct GrammarlyPopoverCardView: View {
                                             .font(.system(size: 10))
                                             .foregroundColor(.grammarlyGreen)
                                     }
-                                    Text(model.streamPhase.isEmpty ? "AI 生成过程" : model.streamPhase)
+                                    Text(model.streamPhase.isEmpty ? (model.uiInEnglish ? "AI Process" : "AI 生成过程") : model.streamPhase)
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(model.isThinkingAI ? .orange : .secondary)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
                                     HStack(spacing: 3) {
-                                        Text(model.isProcessExpanded ? "收起过程" : "查看过程")
+                                        Text(model.uiInEnglish
+                                             ? (model.isProcessExpanded ? "Hide" : "Details")
+                                             : (model.isProcessExpanded ? "收起过程" : "查看过程"))
                                             .font(.system(size: 10.5))
                                         Image(systemName: model.isProcessExpanded ? "chevron.up" : "chevron.down")
                                             .font(.system(size: 9, weight: .semibold))
@@ -942,11 +955,11 @@ struct GrammarlyPopoverCardView: View {
 
             Divider().opacity(0.45)
 
-            // Grammarly 经典底部操作栏：翡翠绿主按钮「采纳替换」+「忽略」+ 快捷复制
+            // Grammarly 经典底部操作栏：翡翠绿主按钮「采纳替换 / Accept」+「忽略 / Dismiss」+ 快捷复制
             HStack(spacing: 8) {
                 Button(action: { model.onAccept?(model.selectedIndex) }) {
                     HStack(spacing: 6) {
-                        Text("采纳替换")
+                        Text(model.uiInEnglish ? "Accept" : "采纳替换")
                             .font(.system(size: 12.5, weight: .semibold))
                         Text("Tab")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -966,7 +979,7 @@ struct GrammarlyPopoverCardView: View {
                 .onHover { hovering in isHoveringAccept = hovering }
 
                 Button(action: { model.onClose?() }) {
-                    Text("忽略")
+                    Text(model.uiInEnglish ? "Dismiss" : "忽略")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 10)
@@ -977,7 +990,7 @@ struct GrammarlyPopoverCardView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("忽略并关闭 (Esc)")
+                .help(model.uiInEnglish ? "Dismiss (Esc)" : "忽略并关闭 (Esc)")
 
                 Spacer()
 
@@ -995,7 +1008,7 @@ struct GrammarlyPopoverCardView: View {
                             Image(systemName: copiedJustNow ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 11, weight: .medium))
                             if copiedJustNow {
-                                Text("已复制")
+                                Text(model.uiInEnglish ? "Copied" : "已复制")
                                     .font(.system(size: 11, weight: .medium))
                             }
                         }
@@ -1005,7 +1018,7 @@ struct GrammarlyPopoverCardView: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(Color.subtleSurface))
                     }
                     .buttonStyle(.plain)
-                    .help("复制此句英文")
+                    .help(model.uiInEnglish ? "Copy suggestion" : "复制此句建议")
                 }
             }
             .padding(.horizontal, 14)

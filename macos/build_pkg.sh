@@ -43,9 +43,28 @@ echo "==> Binary architecture info:"
 lipo -info "$BIN_PATH" || file "$BIN_PATH"
 
 APP_BUNDLE="$WORK_DIR/payload/${APP_NAME}.app"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$WORK_DIR/resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
+
+ICON_SOURCE="$SCRIPT_DIR/Assets/AppIcon.png"
+if [ -f "$ICON_SOURCE" ]; then
+  echo "==> Generating Retina AppIcon.icns from Assets/AppIcon.png..."
+  ICONSET_DIR="$WORK_DIR/AppIcon.iconset"
+  mkdir -p "$ICONSET_DIR"
+  sips -z 16 16     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
+  sips -z 32 32     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
+  sips -z 32 32     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
+  sips -z 64 64     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
+  sips -z 128 128   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
+  sips -z 256 256   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
+  sips -z 512 512   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
+  sips -z 1024 1024 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
+  iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+  sips -z 160 160   "$ICON_SOURCE" --out "$WORK_DIR/resources/installer-logo.png" >/dev/null
+fi
 
 cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,6 +79,10 @@ cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${EXEC_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -83,6 +106,8 @@ cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
 </plist>
 PLIST
 
+touch "$APP_BUNDLE"
+
 echo "==> Code signing ${APP_NAME}.app..."
 if [ -n "${APPLE_DEVELOPER_ID_APP:-}" ]; then
   codesign --force --deep --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID_APP" "$APP_BUNDLE"
@@ -98,10 +123,11 @@ exit 0
 PREINSTALL
 chmod +x "$WORK_DIR/scripts/preinstall"
 
-# Postinstall script: clear quarantine attribute on /Applications/LingoKey.app for smoother first launch
+# Postinstall script: clear quarantine attribute on /Applications/LingoKey.app and refresh Finder icon cache
 cat <<'POSTINSTALL' > "$WORK_DIR/scripts/postinstall"
 #!/bin/bash
 xattr -dr com.apple.quarantine "/Applications/LingoKey.app" 2>/dev/null || true
+touch "/Applications/LingoKey.app" 2>/dev/null || true
 exit 0
 POSTINSTALL
 chmod +x "$WORK_DIR/scripts/postinstall"
@@ -119,11 +145,18 @@ pkgbuild \
   --scripts "$WORK_DIR/scripts" \
   "$COMPONENT_PKG"
 
+BG_XML=""
+if [ -f "$WORK_DIR/resources/installer-logo.png" ]; then
+  BG_XML='    <background file="installer-logo.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="installer-logo.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>'
+fi
+
 cat <<DISTXML > "$WORK_DIR/distribution.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>${APP_NAME} ${CLEAN_VERSION}</title>
     <organization>${BUNDLE_ID}</organization>
+${BG_XML}
     <domains enable_localSystem="true"/>
     <options customize="never" require-scripts="true" rootVolumeOnly="true"/>
     <volume-check>
@@ -147,6 +180,7 @@ DISTXML
 echo "==> Building final installer .pkg..."
 PRODUCTBUILD_ARGS=(
   --distribution "$WORK_DIR/distribution.xml"
+  --resources "$WORK_DIR/resources"
   --package-path "$WORK_DIR"
 )
 if [ -n "${APPLE_DEVELOPER_ID_INSTALLER:-}" ]; then
