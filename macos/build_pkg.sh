@@ -22,30 +22,63 @@ WORK_DIR="$SCRIPT_DIR/.pkg-work"
 rm -rf "$DIST_DIR" "$WORK_DIR"
 mkdir -p "$DIST_DIR" "$WORK_DIR/payload" "$WORK_DIR/scripts"
 
-echo "==> Building ${APP_NAME} v${CLEAN_VERSION}..."
+echo "==> Building ${APP_NAME} v${CLEAN_VERSION} (Universal: arm64 + x86_64)..."
 
 ARCH_LABEL="Universal"
-if swift build -c release --arch arm64 --arch x86_64; then
-  BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/${EXEC_NAME}"
-else
-  echo "==> Universal build unavailable on this host, falling back to native architecture..."
-  swift build -c release
-  BIN_PATH="$(swift build -c release --show-bin-path)/${EXEC_NAME}"
-  ARCH_LABEL="$(uname -m)"
-fi
+UNIVERSAL_BIN="$WORK_DIR/${EXEC_NAME}"
 
-if [ ! -f "$BIN_PATH" ]; then
-  echo "Error: compiled binary not found at $BIN_PATH" >&2
+build_slice() {
+  local target_arch="$1"
+  echo "==> Compiling ${target_arch} slice..." >&2
+  swift build -c release --arch "$target_arch" >&2
+
+  local candidate=".build/${target_arch}-apple-macosx/release/${EXEC_NAME}"
+  if [ ! -f "$candidate" ]; then
+    candidate="$(swift build -c release --arch "$target_arch" --show-bin-path)/${EXEC_NAME}"
+  fi
+  if [ ! -f "$candidate" ]; then
+    echo "Error: compiled ${target_arch} binary not found (checked ${candidate})" >&2
+    exit 1
+  fi
+
+  local found_archs
+  found_archs="$(lipo -archs "$candidate")"
+  echo "==> ${target_arch} slice ready: ${candidate} [${found_archs}]" >&2
+  if [[ "$found_archs" != *"$target_arch"* ]]; then
+    echo "Error: expected ${target_arch} slice in ${candidate}, got [${found_archs}]" >&2
+    exit 1
+  fi
+  echo "$candidate"
+}
+
+ARM64_BIN="$(build_slice arm64)"
+X86_64_BIN="$(build_slice x86_64)"
+
+echo "==> Merging arm64 + x86_64 slices with lipo..."
+lipo -create "$ARM64_BIN" "$X86_64_BIN" -output "$UNIVERSAL_BIN"
+
+BIN_PATH="$UNIVERSAL_BIN"
+FINAL_ARCHS="$(lipo -archs "$BIN_PATH")"
+echo "==> Universal binary architecture info:"
+lipo -info "$BIN_PATH"
+file "$BIN_PATH"
+
+if [[ "$FINAL_ARCHS" != *"arm64"* ]] || [[ "$FINAL_ARCHS" != *"x86_64"* ]]; then
+  echo "Error: final binary is not Universal (found architectures: ${FINAL_ARCHS})" >&2
   exit 1
 fi
-
-echo "==> Binary architecture info:"
-lipo -info "$BIN_PATH" || file "$BIN_PATH"
 
 APP_BUNDLE="$WORK_DIR/payload/${APP_NAME}.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$WORK_DIR/resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}"
+
+# Double-check binary inside .app bundle before signing
+BUNDLED_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/${EXEC_NAME}")"
+if [[ "$BUNDLED_ARCHS" != *"arm64"* ]] || [[ "$BUNDLED_ARCHS" != *"x86_64"* ]]; then
+  echo "Error: bundled binary missing architecture (${BUNDLED_ARCHS})" >&2
+  exit 1
+fi
 
 ICON_SOURCE="$SCRIPT_DIR/Assets/AppIcon.png"
 if [ -f "$ICON_SOURCE" ]; then
@@ -123,11 +156,12 @@ exit 0
 PREINSTALL
 chmod +x "$WORK_DIR/scripts/preinstall"
 
-# Postinstall script: clear quarantine attribute on /Applications/LingoKey.app and refresh Finder icon cache
+# Postinstall script: clear quarantine attribute on /Applications/LingoKey.app and refresh Finder/LaunchServices cache
 cat <<'POSTINSTALL' > "$WORK_DIR/scripts/postinstall"
 #!/bin/bash
 xattr -dr com.apple.quarantine "/Applications/LingoKey.app" 2>/dev/null || true
 touch "/Applications/LingoKey.app" 2>/dev/null || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/LingoKey.app" 2>/dev/null || true
 exit 0
 POSTINSTALL
 chmod +x "$WORK_DIR/scripts/postinstall"
@@ -158,7 +192,7 @@ cat <<DISTXML > "$WORK_DIR/distribution.xml"
     <organization>${BUNDLE_ID}</organization>
 ${BG_XML}
     <domains enable_localSystem="true"/>
-    <options customize="never" require-scripts="true" rootVolumeOnly="true"/>
+    <options customize="never" require-scripts="true" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
     <volume-check>
         <allowed-os-versions>
             <os-version min="13.0"/>
